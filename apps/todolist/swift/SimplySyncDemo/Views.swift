@@ -304,6 +304,8 @@ struct TodoView: View {
             case .syncing: return ("syncing", .orange)
             case .synced: return ("synced", .green)
             case .notSynced(_, _, let status):
+                if status == 402 { return ("read-only", .orange) }
+                if status == 429 { return ("rate limited", .orange) }
                 if let status { return ("HTTP \(status)", .red) }
                 return ("offline", .red)
             }

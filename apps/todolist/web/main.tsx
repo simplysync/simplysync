@@ -337,9 +337,15 @@ function DeviceBody({
     try {
       await engine.sync();
       const state = engine.getSyncState();
-      setSyncMessage(state.type === "SyncStateIsNotSynced"
-        ? `${label} could not finish syncing: ${state.error ?? state.kind ?? "relay unavailable"}`
-        : `${label} finished syncing.`);
+      if (state.type !== "SyncStateIsNotSynced") {
+        setSyncMessage(`${label} finished syncing.`);
+      } else if (state.kind === "readOnly") {
+        setSyncMessage("Relay is read-only. Local edits stay queued.");
+      } else if (state.kind === "rateLimited" && state.retryAt) {
+        setSyncMessage(`Relay allowance resets ${new Date(state.retryAt).toLocaleString()}.`);
+      } else {
+        setSyncMessage(`${label} could not finish syncing: ${state.error ?? state.kind ?? "relay unavailable"}`);
+      }
     } catch (caught) {
       setSyncMessage(
         `${label} could not sync: ${caught instanceof Error ? caught.message : String(caught)}`,

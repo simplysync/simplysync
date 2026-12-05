@@ -569,6 +569,12 @@ function syncLabel(state: ReturnType<typeof useSyncState>): {
     case "SyncStateIsSynced":
       return { label: "Up to date", ok: true };
     case "SyncStateIsNotSynced":
+      if (state.kind === "readOnly") {
+        return { label: "Relay is read-only. Local edits stay queued.", ok: false };
+      }
+      if (state.kind === "rateLimited" && state.retryAt) {
+        return { label: `Relay allowance resets ${new Date(state.retryAt).toLocaleString()}.`, ok: false };
+      }
       return { label: state.error ?? "Saved locally", ok: false };
     default:
       return { label: "Saved locally", ok: false };
