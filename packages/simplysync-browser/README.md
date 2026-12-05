@@ -41,16 +41,30 @@ New browser owners get a 12-word BIP39 recovery phrase. Restore accepts either
 a BIP39 phrase or an `sf1_` key, and invalid stored credentials are never
 silently replaced with a different owner.
 
-The driver snapshots the whole sql.js database after writes. Snapshots are
-encrypted at rest by default (AES-256-GCM under the same non-extractable
-master key as the secure storage); a plaintext snapshot from an older release
-still loads and is rewritten encrypted on the next save. Pass
-`createIndexedDbSnapshotStore({ encrypt: false })` to keep plaintext. Keep the
-default required writer lock enabled so a second tab cannot overwrite a newer
-snapshot.
-An async OPFS driver should replace this model only after measured database size
-or write latency justifies an engine-wide asynchronous storage API.
+The driver runs sql.js in memory and writes whole-database snapshots to
+IndexedDB. The default store saves chunks of up to 4 MiB in one transaction with
+a manifest. A quota error or interruption before commit leaves the last saved
+snapshot readable. Snapshots are encrypted by default with AES-256-GCM under the
+same non-extractable master key as secure storage. Older encrypted and plaintext
+snapshots load and are converted on the next save. Pass
+`createIndexedDbSnapshotStore({ encrypt: false })` to keep plaintext. A custom
+key-value store supplied through `store` retains the legacy single-value layout.
 
-`locateFile` must resolve sql.js' `sql-wasm.wasm` in your bundler or public
-assets. Call `closeSqlJsDatabases()` during an intentional app shutdown so the
-latest snapshot is persisted and the writer lock is released.
+A successful SQLite write updates memory immediately. The default 250 ms debounce
+and 2 s maximum scheduling delay apply before storage work starts. Surface
+`onPersistenceStateChange` to show **saving** until IndexedDB commits, **saved**
+after commit, and **failed** if a save rejects. Call `persistNow(name)` to wait for
+current writes or retry a failure. The open database keeps its current edits
+after failure. The web demo offers an encrypted backup using the engine's
+`exportDatabase()`. A hidden-page flush is best-effort.
+
+On desktop Chrome 158, 32,768 notes with 4 KiB bodies produced a 144 MiB
+SQLite image. The initial save took about 362 ms, and five title edits took a
+median of about 249 ms to persist, excluding debounce. The image reopened
+offline after abrupt browser termination. Measure whole-image latency and
+memory use on your target browsers and devices before sizing your workload.
+
+Keep the required writer lock enabled so a second tab cannot overwrite the same
+snapshot. `locateFile` must resolve sql.js' `sql-wasm.wasm` in your bundler or public
+assets. Await `closeSqlJsDatabases()` before intentional shutdown. If the save
+fails, the close rejects and retains the database and writer lock for retry.
