@@ -7,6 +7,12 @@ plugins {
 group = "dev.simplysync"
 version = "0.0.1"
 
+// Each long-lived E2E host loads classes throughout its scenarios. A second
+// suite can recompile at the same time without replacing those class files.
+providers.gradleProperty("todoE2eMailbox").orNull?.let { mailbox ->
+    layout.buildDirectory.set(file(mailbox).resolve("gradle-build"))
+}
+
 repositories {
     mavenCentral()
 }

@@ -1,10 +1,12 @@
 package com.simplysync.kotlin.e2e
 
+import com.simplysync.kotlin.OwnerCloseResult
 import com.simplysync.kotlin.Column
 import com.simplysync.kotlin.InMemorySecureStorage
 import com.simplysync.kotlin.JdbcSqliteDriver
 import com.simplysync.kotlin.JsonValue
 import com.simplysync.kotlin.MutationResult
+import com.simplysync.kotlin.RelayFailure
 import com.simplysync.kotlin.Schema
 import com.simplysync.kotlin.SqliteValue
 import com.simplysync.kotlin.SyncEngine
@@ -195,7 +197,7 @@ class TodoE2eRunnerHost {
             val device = device(objectValue)
             val beforeOutbox = outboxCount(device)
             val beforeRows = rowCount(device)
-            val state = syncState(device, objectValue.string("relayUrl"))
+            val (state) = syncState(device, objectValue.string("relayUrl"))
             if (state is SyncState.NotSynced) {
                 error("${failureKind(state.status)}: ${state.error ?: "sync failed"}")
             }
@@ -209,11 +211,14 @@ class TodoE2eRunnerHost {
         }
 
         "syncExpectError" -> {
-            val state = syncState(device(objectValue), objectValue.string("relayUrl"))
+            val (state, failure) = syncState(device(objectValue), objectValue.string("relayUrl"), captureFailure = true)
             if (state is SyncState.NotSynced) {
                 buildJsonObject {
                     put("threw", true)
-                    put("kind", failureKind(state.status))
+                    put("kind", failure?.kind ?: failureKind(state.status))
+                    state.status?.let { put("status", it) }
+                    state.error?.let { put("message", it) }
+                    failure?.retryAt?.let { put("retryAt", it) }
                 }
             } else {
                 buildJsonObject { put("threw", false) }
@@ -224,6 +229,40 @@ class TodoE2eRunnerHost {
             runBlocking { device(objectValue).engine.appOwner() }
                 ?: error("Kotlin owner is not ready"),
         )
+
+        "rekey" -> {
+            val result = runBlocking { device(objectValue).engine.rekeyAppOwner() }
+            buildJsonObject {
+                put("owner", ownerJson(result.owner))
+                result.previousOwnerId?.let { put("previousOwnerId", it) }
+            }
+        }
+
+        "retirePreviousOwner" -> {
+            val device = device(objectValue)
+            val attachmentsMigrated = objectValue["attachmentsMigrated"] == JsonPrimitive(true)
+            device.engine.setTransports(listOf(Transport(objectValue.string("relayUrl"))))
+            try {
+                val outcomes = runBlocking {
+                    device.engine.sync()
+                    device.engine.closePreviousAppOwner(attachmentsMigrated)
+                }
+                buildJsonObject {
+                    put("outcomes", buildJsonArray {
+                        for (outcome in outcomes) add(buildJsonObject {
+                            put("url", outcome.url)
+                            put("outcome", when (outcome.outcome) {
+                                OwnerCloseResult.Outcome.NOT_FOUND -> "notFound"
+                                else -> outcome.outcome.name.lowercase()
+                            })
+                            outcome.message?.let { put("message", it) }
+                        })
+                    })
+                }
+            } finally {
+                device.engine.setTransports(emptyList())
+            }
+        }
 
         "restoreOwner" -> {
             val device = device(objectValue)
@@ -287,12 +326,24 @@ class TodoE2eRunnerHost {
         else -> error("unknown TodoList E2E command '$command'")
     }
 
-    private fun syncState(device: Device, relayUrl: String): SyncState {
+    private fun syncState(
+        device: Device,
+        relayUrl: String,
+        captureFailure: Boolean = false,
+    ): Pair<SyncState, RelayFailure?> {
         device.engine.setTransports(listOf(Transport(relayUrl)))
-        runBlocking { device.engine.sync() }
-        val state = device.engine.getSyncState()
-        device.engine.setTransports(emptyList())
-        return state
+        return try {
+            runBlocking {
+                device.engine.sync()
+                val state = device.engine.getSyncState()
+                val failure = if (captureFailure && state is SyncState.NotSynced) {
+                    device.engine.getRelayStatuses().firstOrNull()?.lastFailure
+                } else null
+                state to failure
+            }
+        } finally {
+            device.engine.setTransports(emptyList())
+        }
     }
 
     private fun outboxCount(device: Device): Int =
@@ -361,6 +412,7 @@ class TodoE2eRunnerHost {
     private fun failureKind(status: Int?): String = when (status) {
         null -> "unreachable"
         401, 403 -> "authRejected"
+        402 -> "readOnly"
         413 -> "quotaExceeded"
         429 -> "rateLimited"
         in 500..599 -> "serverError"
