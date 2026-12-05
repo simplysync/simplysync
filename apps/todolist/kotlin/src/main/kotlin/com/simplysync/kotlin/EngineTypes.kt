@@ -79,7 +79,13 @@ sealed class SyncState {
  * "authRejected" | "quotaExceeded" | "rateLimited" | "serverError" | "badRequest"
  * | "unreachable" | "unknown".
  */
-data class RelayFailure(val kind: String, val message: String, val at: String)
+data class RelayFailure(
+    val kind: String,
+    val message: String,
+    val at: String,
+    /** When the relay reports that its rate limit resets (ISO8601). */
+    val retryAt: String? = null,
+)
 
 /**
  * Per-relay status + storage usage — the Kotlin port of `RelayStatus`. The

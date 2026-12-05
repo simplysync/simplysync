@@ -31,6 +31,9 @@ interface RelayTransport {
      */
     suspend fun closeOwner(): Unit =
         throw UnsupportedOperationException("This relay transport cannot close an owner.")
+
+    suspend fun retireOwner(attachmentsMigrated: Boolean): OwnerCloseResult.Outcome =
+        throw UnsupportedOperationException("This relay transport does not support owner retirement.")
 }
 
 /**
@@ -106,6 +109,21 @@ class RelayClient(
 
     class RelayException(val status: Int, val bodyText: String) :
         Exception("relay http $status: $bodyText")
+
+    /** Measure with the same JSON serializer used for the actual request. */
+    internal fun pushBodyPrefixCount(events: List<SyncEnvelope>): Int {
+        var bytes = json.encodeToString(PushBody.serializer(), PushBody(ownerId, emptyList()))
+            .toByteArray(Charsets.UTF_8).size
+        var count = 0
+        for (event in events.take(MAX_PUSH_EVENTS)) {
+            val size = json.encodeToString(SyncEnvelope.serializer(), event)
+                .toByteArray(Charsets.UTF_8).size + if (count == 0) 0 else 1
+            if (bytes + size > MAX_PUSH_BYTES) break
+            bytes += size
+            count++
+        }
+        return count
+    }
 
     /** POST /v1/events — upload local events. Idempotent: the relay dedupes by (ownerId, eventId). */
     override suspend fun push(events: List<SyncEnvelope>): PushResult = withContext(Dispatchers.IO) {
@@ -187,6 +205,31 @@ class RelayClient(
         }
     }
 
+    override suspend fun retireOwner(attachmentsMigrated: Boolean): OwnerCloseResult.Outcome =
+        withContext(Dispatchers.IO) {
+            val payload = json.encodeToString(CloseBody.serializer(), CloseBody(ownerId, attachmentsMigrated))
+            val request = Request.Builder()
+                .url("$base/v1/owner/retire")
+                .header("Authorization", "Bearer $relayAuth")
+                .post(payload.toRequestBody(JSON_MEDIA))
+                .build()
+            client.newCall(request).execute().use { response ->
+                val body = response.body?.string().orEmpty()
+                val result = runCatching { json.decodeFromString<RelayErrorBody>(body) }.getOrNull()
+                if (response.code == 404 && result?.code == "owner_not_found") {
+                    return@withContext OwnerCloseResult.Outcome.NOT_FOUND
+                }
+                if (result?.code == "attachments_require_migration") {
+                    throw IllegalStateException(
+                        "Migrate and verify the old owner's attachments before retrying retirement.",
+                    )
+                }
+                if (!response.isSuccessful) throw RelayException(response.code, body)
+                check(result?.closed == true) { "Owner retirement was not confirmed." }
+                OwnerCloseResult.Outcome.CLOSED
+            }
+        }
+
     /** HEAD /v1/blobs/:hash — whether the relay already holds this chunk. */
     suspend fun hasBlob(hash: String): Boolean = withContext(Dispatchers.IO) {
         client.newCall(blobRequest(hash).head().build()).execute().use { response ->
@@ -226,12 +269,23 @@ class RelayClient(
     }
 
     @Serializable
-    private data class CloseBody(val ownerId: String)
+    private data class CloseBody(val ownerId: String, val attachmentsMigrated: Boolean = false)
 
     companion object {
+        internal const val MAX_PUSH_EVENTS = 500
+        private const val MAX_PUSH_BYTES = 4 * 1024 * 1024
         private val OCTET_MEDIA = "application/octet-stream".toMediaType()
         private val JSON_MEDIA = "application/json".toMediaType()
         private val json = Json { ignoreUnknownKeys = true; explicitNulls = false }
         val sharedClient: OkHttpClient by lazy { OkHttpClient() }
     }
 }
+
+
+@Serializable
+internal data class RelayErrorBody(
+    val closed: Boolean? = null,
+    val code: String? = null,
+    val error: String? = null,
+    val resetsAt: String? = null,
+)

@@ -79,8 +79,8 @@ export async function handleRequest(
     if (request.method === "POST" && url.pathname === "/v1/streams/compact") {
       return await handleCompactStreams(request, env, cfg);
     }
-    if (request.method === "POST" && url.pathname === "/v1/owner/close") {
-      return await handleCloseOwner(request, env, cfg);
+    if (request.method === "POST" && ["/v1/owner/close", "/v1/owner/retire"].includes(url.pathname)) {
+      return await handleCloseOwner(request, env, cfg, url.pathname === "/v1/owner/retire");
     }
     if (request.method === "GET" && url.pathname === "/v1/events") {
       return await handlePull(request, env, cfg, url);
@@ -194,6 +194,7 @@ async function handlePush(
 
   const out = await pushEvents(env, cfg, ownerId, auth.storedBytes, prepared);
   if (!out.ok) {
+    if (out.rejection === "owner-closed") return authDenied("owner-closed");
     return out.rejection === "relay-full"
       ? json({ error: "Relay storage is full" }, 507)
       : json({ error: "Owner quota exceeded" }, 413);
@@ -275,13 +276,14 @@ async function handleCloseOwner(
   request: Request,
   env: Env,
   cfg: Config,
+  guarded: boolean,
 ): Promise<Response> {
   const relayAuth = getBearerToken(request);
   if (!relayAuth) return json({ error: "Missing bearer token" }, 401);
 
   const parsed = await readJsonCapped(request, 1024);
   if (parsed === "too-large") return json({ error: "Payload too large" }, 413);
-  const body = parsed as { ownerId?: unknown } | null;
+  const body = parsed as { ownerId?: unknown; attachmentsMigrated?: unknown } | null;
   if (!body || typeof body.ownerId !== "string" || !body.ownerId) {
     return json({ error: "Invalid close body" }, 400);
   }
@@ -289,9 +291,16 @@ async function handleCloseOwner(
   const auth = await ensureOwnerAuth(env, cfg, body.ownerId, relayAuth, {
     createIfMissing: false,
   });
+  if (guarded && !auth.ok && auth.denial === "unknown-owner") {
+    return json({ error: "Unknown owner", code: "owner_not_found" }, 404);
+  }
   if (!auth.ok && auth.denial !== "owner-closed") return authDenied(auth.denial);
 
-  return json({ closed: true, ...(await closeOwner(env, body.ownerId)) });
+  const outcome = await closeOwner(env, body.ownerId, !guarded || body.attachmentsMigrated === true);
+  if (!outcome) {
+    return json({ error: "Owner has attachments to migrate", code: "attachments_require_migration" }, 409);
+  }
+  return json({ closed: true, ...outcome });
 }
 
 // -----------------------------------------------------------------------------
@@ -447,6 +456,7 @@ async function handleBlobPut(
 
   const out = await putBlob(env, cfg, ownerId, auth.storedBytes, hash, bytes);
   if (!out.ok) {
+    if (out.rejection === "owner-closed") return authDenied("owner-closed");
     return out.rejection === "relay-full"
       ? json({ error: "Relay storage is full" }, 507)
       : json({ error: "Owner quota exceeded" }, 413);

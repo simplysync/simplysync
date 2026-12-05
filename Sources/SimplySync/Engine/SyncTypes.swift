@@ -118,6 +118,15 @@ public struct RelayStatus: Equatable {
         public let kind: String
         public let message: String
         public let at: String
+        /// When the relay reports that its rate limit resets (ISO8601).
+        public let retryAt: String?
+
+        public init(kind: String, message: String, at: String, retryAt: String? = nil) {
+            self.kind = kind
+            self.message = message
+            self.at = at
+            self.retryAt = retryAt
+        }
     }
 
     /// Relay base URL, normalized (wss:// → https://).

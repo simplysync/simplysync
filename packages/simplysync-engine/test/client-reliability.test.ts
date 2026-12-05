@@ -148,3 +148,22 @@ test("restoring a closed owner says it was retired, and changes nothing", async 
   expect((await engine.appOwner)?.id).toBe(before);
   engine.close();
 });
+
+test("rate-limit reset time remains visible when the status probe succeeds", async () => {
+  const resetsAt = "2027-01-01T00:00:00.000Z";
+  const engine = makeEngine((async (input: Parameters<typeof fetch>[0]) => {
+    if (new URL(String(input)).pathname === "/v1/status") return ok({ account: { events: 1 } });
+    return Response.json({ resetsAt }, { status: 429 });
+  }) as typeof fetch);
+  try {
+    await engine.ready;
+    await engine.sync();
+    expect(engine.getSyncState()).toMatchObject({ kind: "rateLimited", retryAt: resetsAt });
+    expect((await engine.getRelayStatuses())[0]).toMatchObject({
+      reachable: true,
+      lastFailure: { kind: "rateLimited", retryAt: resetsAt },
+    });
+  } finally {
+    engine.close();
+  }
+});

@@ -5,6 +5,12 @@ import java.io.IOException
 import java.net.InetSocketAddress
 import java.nio.file.Files
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.atomic.AtomicInteger
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.put
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
@@ -670,6 +676,99 @@ class RekeyOwnerTest {
             assertEquals(listOf(oldId, oldId), relay.closeCalls.toList())
         } finally {
             reboot.engine.close()
+        }
+    }
+
+    @Test
+    fun httpPushDrainsCountAndByteBoundedBatchesAndPullsDuringRecovery() = runBlocking {
+        val events = CopyOnWriteArrayList<kotlinx.serialization.json.JsonElement>()
+        val pushSizes = CopyOnWriteArrayList<Int>()
+        val pushFailure = AtomicInteger(0)
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        server.createContext("/v1/status") { exchange ->
+            val bytes = """{"account":{"events":${events.size}}}""".encodeToByteArray()
+            exchange.sendResponseHeaders(200, bytes.size.toLong())
+            exchange.responseBody.use { it.write(bytes) }
+        }
+        server.createContext("/v1/events") { exchange ->
+            val body = exchange.requestBody.readBytes()
+            val (status, response) = if (exchange.requestMethod == "POST") {
+                val batch = Json.parseToJsonElement(body.decodeToString()).jsonObject.getValue("events").jsonArray
+                when {
+                    pushFailure.get() == 402 -> 402 to """{"code":"relay_read_only"}"""
+                    pushFailure.get() == 413 -> 413 to """{"code":"storage_quota_exceeded"}"""
+                    pushFailure.get() == 429 -> 429 to """{"resetsAt":"2027-01-01T00:00:00.000Z"}"""
+                    batch.size > 500 || body.size > 4 * 1024 * 1024 ->
+                        413 to """{"code":"push_batch_too_large"}"""
+                    else -> {
+                        pushSizes += batch.size
+                        events.addAll(batch)
+                        200 to """{"accepted":${batch.size},"duplicate":0}"""
+                    }
+                }
+            } else {
+                val cursor = exchange.requestURI.query.orEmpty().split('&')
+                    .firstOrNull { it.startsWith("after=") }?.substringAfter('=')?.toIntOrNull() ?: 0
+                val page = events.drop(cursor).take(500)
+                200 to buildJsonObject {
+                    put("nextCursor", (cursor + page.size).toString())
+                    put("events", kotlinx.serialization.json.JsonArray(page))
+                }.toString()
+            }
+            val bytes = response.encodeToByteArray()
+            exchange.sendResponseHeaders(status, bytes.size.toLong())
+            exchange.responseBody.use { it.write(bytes) }
+        }
+        server.start()
+        val url = "http://127.0.0.1:${server.address.port}"
+        val writer = Device(emptyList())
+        try {
+            writer.engine.ready()
+            val phrase = writer.engine.appOwner()!!.recoveryKey
+            val peer = Device(emptyList(), InMemorySecureStorage(mapOf(mnemonicKey to phrase)))
+            try {
+                peer.engine.ready()
+                repeat(1_005) { index -> assertTrue(writer.engine.insert("note", "body" to "small $index").isOk) }
+                val body = "é".repeat(90 * 1024)
+                repeat(20) { assertTrue(writer.engine.insert("note", "body" to body).isOk) }
+                writer.engine.setTransports(listOf(Transport(url)))
+                writer.engine.sync()
+                assertEquals(1_025, events.size)
+                assertEquals(listOf(500, 500), pushSizes.take(2))
+                assertTrue(pushSizes.size > 3)
+
+                pushFailure.set(402)
+                assertTrue(peer.engine.insert("note", "body" to "during recovery").isOk)
+                peer.engine.setTransports(listOf(Transport(url)))
+                peer.engine.sync()
+                assertEquals(1_026, peer.notes().size)
+                assertEquals(402, (peer.engine.syncState.value as SyncState.NotSynced).status)
+                assertEquals(1_025, events.size)
+                assertEquals("readOnly", peer.engine.getRelayStatuses().single().lastFailure?.kind)
+
+                pushFailure.set(413)
+                peer.engine.sync()
+                val quota = peer.engine.getRelayStatuses().single()
+                assertTrue(quota.reachable)
+                assertEquals("quotaExceeded", quota.lastFailure?.kind)
+
+                pushFailure.set(429)
+                peer.engine.sync()
+                val rate = peer.engine.getRelayStatuses().single()
+                assertTrue(rate.reachable)
+                assertEquals("rateLimited", rate.lastFailure?.kind)
+                assertEquals("2027-01-01T00:00:00.000Z", rate.lastFailure?.retryAt)
+                assertEquals(1_025, events.size)
+
+                pushFailure.set(0)
+                peer.engine.sync()
+                assertEquals(1_026, events.size)
+            } finally {
+                peer.engine.close()
+            }
+        } finally {
+            writer.engine.close()
+            server.stop(0)
         }
     }
 
