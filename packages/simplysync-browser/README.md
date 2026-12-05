@@ -46,7 +46,9 @@ IndexedDB. The default store saves chunks of up to 4 MiB in one transaction with
 a manifest. A quota error or interruption before commit leaves the last saved
 snapshot readable. Snapshots are encrypted by default with AES-256-GCM under the
 same non-extractable master key as secure storage. Older encrypted and plaintext
-snapshots load and are converted on the next save. Pass
+snapshots load and are converted on the next save. Once the new format commits,
+an older client cannot open it. Test your app's export and restore path before
+using it for a rollback. Pass
 `createIndexedDbSnapshotStore({ encrypt: false })` to keep plaintext. A custom
 key-value store supplied through `store` retains the legacy single-value layout.
 
@@ -59,7 +61,8 @@ after failure. The web demo offers an encrypted backup using the engine's
 `exportDatabase()`. A hidden-page flush is best-effort.
 
 On desktop Chrome 158, 32,768 notes with 4 KiB bodies produced a 144 MiB
-SQLite image. The initial save took about 362 ms, and five title edits took a
+SQLite image. Chunking changes how IndexedDB stores the image. Each save still
+copies the full SQLite database. The initial save took about 362 ms, and five title edits took a
 median of about 249 ms to persist, excluding debounce. The image reopened
 offline after abrupt browser termination. Measure whole-image latency and
 memory use on your target browsers and devices before sizing your workload.
@@ -68,3 +71,19 @@ Keep the required writer lock enabled so a second tab cannot overwrite the same
 snapshot. `locateFile` must resolve sql.js' `sql-wasm.wasm` in your bundler or public
 assets. Await `closeSqlJsDatabases()` before intentional shutdown. If the save
 fails, the close rejects and retains the database and writer lock for retry.
+
+
+## Chromium acceptance check
+
+With Bun and a local Chromium or Chrome installation, run from the repository
+root.
+
+```sh
+CHROMIUM_BIN=/path/to/chromium bun run --cwd packages/simplysync-browser test:chromium
+```
+
+Omit `CHROMIUM_BIN` if `chromium`, `chromium-browser`, or `google-chrome` is on your
+PATH. The check uses a temporary profile and runs outside the default test
+suite. It verifies plaintext and AES-GCM legacy snapshot migration, saves 32,768
+notes with 4 KiB bodies, kills Chromium during an IndexedDB write, and checks
+that all notes reopen offline with the last committed title.
