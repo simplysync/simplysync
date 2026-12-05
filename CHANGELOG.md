@@ -10,6 +10,19 @@ operators) observe without any code change on their side.
 
 ## [Unreleased]
 
+- HTTP clients on TypeScript, Swift and Kotlin split large outboxes at the
+  relay's event and serialized request limits. Read-only recovery pulls remote
+  rows while retaining queued local edits. Rate-limit diagnostics include the
+  reset time when the relay supplies it.
+- **Behaviour change:** retiring a previous recovery phrase requires a relay
+  that explicitly confirms retirement or absence. Upgrade self-hosted relays
+  before closing an old owner. Apps with stored attachments must migrate the
+  chunks and acknowledge that migration.
+- The browser adapter saves encrypted SQLite snapshots in atomic chunks and
+  reads existing single-value snapshots. The web starter shows save failures
+  and offers retry and encrypted export. The docs demo includes an in-tab
+  relay for trying two devices.
+
 ### Added
 
 - Swift engine: `exportDatabase(passphrase:)` and `importDatabase(_:recoveryKey:passphrase:)`,

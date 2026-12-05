@@ -108,7 +108,6 @@ val deps = SyncEngineDeps(
 val engine = createSync(deps)(appSchema, SyncEngineConfig(
     name = "my-app",
     transports = emptyList(), // local-only until you add a relay
-    syncIntervalMs = 3000,                                    // poll cadence
     schemaVersion = 1,                                        // optional; default 1
 ))
 

@@ -6,7 +6,7 @@
 // Local SQLite (sql.js) remains the source of truth, writes are encrypted before
 // they leave the device, and conflicts resolve last-write-wins by HLC.
 
-import { StrictMode, useEffect, useId, useState } from "react";
+import { StrictMode, useEffect, useId, useState, useSyncExternalStore } from "react";
 import { createRoot } from "react-dom/client";
 import {
   createSync,
@@ -26,9 +26,11 @@ import {
   getActiveDb,
   persistNow,
   type BrowserOwnerStore,
+  type BrowserPersistenceState,
   type IndexedDbSnapshotStore,
 } from "@simplysync/browser";
 import { DB_NAME, schema, type TodoSchema } from "./schema";
+import { createDemoFetch, demoRelayUrl } from "./demo-relay";
 import { httpTransport, loadRelayUrl, saveRelayUrl } from "./relay";
 import { readOutboxDiagnostics } from "./internals";
 import { bootRefusal, keepTodosUnderSuppliedOwner } from "./recovery";
@@ -36,6 +38,8 @@ import { createTodoListQuery, type TodoRow } from "./todo-query";
 
 type Engine = SyncEngine<TodoSchema>;
 const RECOVERY_CONFIRMED_KEY = `${DB_NAME}:recoveryConfirmed`;
+
+const hasDemoRelay = document.getElementById("app")?.hasAttribute("data-disposable-relay") === true;
 
 const DEVICES = [
   { name: `${DB_NAME}-alice`, label: "Alice" },
@@ -66,6 +70,7 @@ async function restoreOwner(
   setError: Notify,
 ) {
   try {
+    await persistNow();
     await ownerStore.setRecoveryKey(credential);
     await closeSqlJsDatabases();
     await snapshots.clear();
@@ -331,7 +336,10 @@ function DeviceBody({
     engine.setTransports(httpTransport(relayUrl));
     try {
       await engine.sync();
-      setSyncMessage(`${label} finished syncing.`);
+      const state = engine.getSyncState();
+      setSyncMessage(state.type === "SyncStateIsNotSynced"
+        ? `${label} could not finish syncing: ${state.error ?? state.kind ?? "relay unavailable"}`
+        : `${label} finished syncing.`);
     } catch (caught) {
       setSyncMessage(
         `${label} could not sync: ${caught instanceof Error ? caught.message : String(caught)}`,
@@ -397,7 +405,7 @@ function TopBar({
   ownerStore: BrowserOwnerStore;
   snapshots: IndexedDbSnapshotStore;
 }) {
-  const [relayDraft, setRelayDraft] = useState(relayUrl);
+  const [relayDraft, setRelayDraft] = useState(relayUrl === demoRelayUrl ? "" : relayUrl);
   const [credential, setCredential] = useState("");
   const [message, setMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -415,11 +423,11 @@ function TopBar({
       }
     }
     saveRelayUrl(trimmed);
-    onRelayChange(trimmed);
+    onRelayChange(trimmed || (hasDemoRelay ? demoRelayUrl : ""));
     setMessage(
       trimmed
         ? "Relay ready. This demo syncs only when you use a device's Sync button."
-        : "Local-only mode. Alice and Bob will not exchange changes.",
+        : hasDemoRelay ? "Using the disposable relay in this tab." : "Local-only mode.",
     );
     setError(null);
   }
@@ -454,10 +462,14 @@ function TopBar({
 
   async function reset() {
     if (!confirm("Reset to a brand-new owner? This wipes both local devices.")) return;
-    await closeSqlJsDatabases();
-    await snapshots.clear();
-    await ownerStore.rotateRecoveryKey();
-    location.reload();
+    try {
+      await closeSqlJsDatabases();
+      await snapshots.clear();
+      await ownerStore.rotateRecoveryKey();
+      location.reload();
+    } catch (error) {
+      setError(error instanceof Error ? error.message : String(error));
+    }
   }
 
   return (
@@ -491,8 +503,11 @@ function TopBar({
           </span>
         </label>
         <p className="pg-hint">
-          Required to move changes between Alice and Bob. Need one?{" "}
-          <a href="https://simplysync.org/self-hosting">Deploy a relay</a>.
+          {hasDemoRelay && relayUrl === demoRelayUrl
+            ? "The demo relay keeps encrypted changes in this tab until you close or reload it. "
+            : ""}
+          For sync across real devices, <a href="https://cloud.simplysync.org/">use SimplySync Cloud</a>
+          {" or "}<a href="https://simplysync.org/self-hosting">host your own relay</a>.
         </p>
         {message ? <p className="pg-hint" role="status">{message}</p> : null}
         {error ? <p className="pg-error" role="alert">{error}</p> : null}
@@ -678,6 +693,77 @@ function CredentialRecovery({
   );
 }
 
+function createPersistenceStore() {
+  let states: ReadonlyMap<string, BrowserPersistenceState> = new Map();
+  const listeners = new Set<() => void>();
+  return {
+    getSnapshot: () => states,
+    subscribe(listener: () => void) {
+      listeners.add(listener);
+      return () => { listeners.delete(listener); };
+    },
+    update(state: BrowserPersistenceState) {
+      states = new Map(states).set(state.name, state);
+      for (const listener of listeners) listener();
+    },
+  };
+}
+
+function LocalSave({
+  engine,
+  label,
+  name,
+  state,
+}: {
+  engine: Engine;
+  label: string;
+  name: string;
+  state?: BrowserPersistenceState;
+}) {
+  const [exporting, setExporting] = useState(false);
+  const [exportError, setExportError] = useState<string | null>(null);
+  if (!state) return null;
+
+  async function exportBackup() {
+    setExporting(true);
+    setExportError(null);
+    try {
+      const envelope = await engine.exportDatabase();
+      const url = URL.createObjectURL(new Blob([JSON.stringify(envelope)], { type: "application/json" }));
+      const download = document.createElement("a");
+      download.href = url;
+      download.download = `simplysync-${label.toLowerCase()}-backup.json`;
+      download.click();
+      setTimeout(() => URL.revokeObjectURL(url), 60_000);
+    } catch (error) {
+      setExportError(error instanceof Error ? error.message : String(error));
+    } finally {
+      setExporting(false);
+    }
+  }
+
+  return (
+    <div className="pg-local-save">
+      <p role="status">
+        {state.status === "saving" && `${label}: Saving on this browser…`}
+        {state.status === "saved" && `${label}: Saved on this browser`}
+        {state.status === "failed" && `${label}: Local save failed. Keep this tab open to retry or download an encrypted backup.`}
+      </p>
+      {state.status === "failed" && (
+        <div className="pg-local-save-actions">
+          <button className="pg-ghost" type="button" onClick={() => void persistNow(name).catch(() => undefined)}>
+            Retry local save
+          </button>
+          <button className="pg-ghost" type="button" disabled={exporting} onClick={() => void exportBackup()}>
+            {exporting ? "Preparing encrypted backup…" : "Download encrypted backup"}
+          </button>
+        </div>
+      )}
+      {exportError && <p role="alert">Backup failed. {exportError}</p>}
+    </div>
+  );
+}
+
 function App({
   engines,
   owner,
@@ -685,6 +771,7 @@ function App({
   initialRelayUrl,
   ownerStore,
   snapshots,
+  persistence,
 }: {
   engines: readonly Engine[];
   owner: AppOwner;
@@ -692,11 +779,13 @@ function App({
   initialRelayUrl: string;
   ownerStore: BrowserOwnerStore;
   snapshots: IndexedDbSnapshotStore;
+  persistence: ReturnType<typeof createPersistenceStore>;
 }) {
   const [recoveryConfirmed, setRecoveryConfirmed] = useState(
-    () => localStorage.getItem(RECOVERY_CONFIRMED_KEY) === owner.id,
+    () => (hasDemoRelay && initialRelayUrl === demoRelayUrl) || localStorage.getItem(RECOVERY_CONFIRMED_KEY) === owner.id,
   );
   const [relayUrl, setRelayUrl] = useState(initialRelayUrl);
+  const persistenceStates = useSyncExternalStore(persistence.subscribe, persistence.getSnapshot);
 
   if (!recoveryConfirmed) {
     return (
@@ -741,6 +830,12 @@ function App({
                 relayUrl={relayUrl}
               />
             </SyncProvider>
+            <LocalSave
+              engine={engines[index]}
+              label={device.label}
+              name={device.name}
+              state={persistenceStates.get(device.name)}
+            />
           </section>
         ))}
       </main>
@@ -792,29 +887,30 @@ async function bootstrap(): Promise<void> {
   } catch {
     owner = null;
   }
-  const relayUrl = loadRelayUrl();
+  const relayUrl = loadRelayUrl() || (hasDemoRelay ? demoRelayUrl : "");
+  const relayFetch = hasDemoRelay ? createDemoFetch(fetch) : fetch;
   const snapshots = createIndexedDbSnapshotStore({
     databaseName: DB_NAME,
   });
+  const persistence = createPersistenceStore();
   const createSqliteDriver = createSqlJsDriverFactory({
     store: snapshots,
     locateFile: () => "sql-wasm.wasm",
+    onPersistenceStateChange: persistence.update,
   });
 
   const make = (name: string, supplied: AppOwner): Engine =>
-    createSync({ createSqliteDriver, secureStorage, reloadApp })(
+    createSync({ createSqliteDriver, secureStorage, reloadApp, fetch: relayFetch })(
       schema,
       {
         name,
         externalAppOwner: supplied,
         transports: [],
-        syncIntervalMs: 600_000,
+        autoSync: false,
       },
     );
   const makeAll = (supplied: AppOwner): Engine[] =>
     DEVICES.map((device) => make(device.name, supplied));
-
-  window.addEventListener("pagehide", () => void persistNow());
 
   const root = document.getElementById("app");
   if (!root) return;
@@ -856,6 +952,7 @@ async function bootstrap(): Promise<void> {
         initialRelayUrl={relayUrl}
         ownerStore={ownerStore}
         snapshots={snapshots}
+        persistence={persistence}
       />
     </StrictMode>,
   );

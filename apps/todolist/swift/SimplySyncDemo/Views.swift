@@ -216,6 +216,12 @@ struct TodoView: View {
         NavigationStack {
             VStack(spacing: 0) {
                 relayBar
+                if model.relayURLString.isEmpty {
+                    Text("[Use SimplySync Cloud](https://cloud.simplysync.org/) or [host your own relay](https://simplysync.org/self-hosting). Keep your personal Cloud URL private.")
+                        .font(.footnote)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal)
+                }
                 addBar
                 List {
                     ForEach(todos.rows) { todo in

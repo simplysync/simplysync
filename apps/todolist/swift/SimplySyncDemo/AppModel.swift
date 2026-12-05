@@ -148,7 +148,7 @@ final class AppModel: ObservableObject {
             makeDriver: { name in try SQLite3Driver(path: Self.dbPath(name)) },
             secureStorage: secureStorage,
             reloadApp: { [weak self] in Task { @MainActor in self?.refreshOwner() } })
-        var config = SyncEngineConfig(name: Self.engineName, syncIntervalMs: 3000)
+        var config = SyncEngineConfig(name: Self.engineName)
         if let transport = currentTransport() { config.transports = [transport] }
         let engine = createSync(deps)(appSchema, config)
         self.engine = engine

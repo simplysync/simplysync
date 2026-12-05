@@ -62,11 +62,13 @@ the recovery key and choose **I saved this key**.
 If you only want the canonical React Native example, skip the scaffold command
 and use `apps/todolist/expo` in the launch command.
 
-When you are ready for device-to-device sync, [deploy a
-relay](https://simplysync.org/self-hosting) — on Cloudflare or on your own
-server. Paste its HTTPS URL into the app's **Relay URL** setting on each device,
-then restore the same recovery key on the second device. Changes will sync through the
-ciphertext-only relay.
+For sync across real devices, [use SimplySync Cloud](https://cloud.simplysync.org/)
+or [host your own relay](https://simplysync.org/self-hosting). The engine is
+MIT-licensed. Cloud is a recurring personal relay subscription. Each subscriber
+puts their own private relay URL into the app’s **Relay URL** setting on both
+devices. Restore the same app recovery phrase on device two and add a todo on
+device one. The receipt license key recovers the Cloud relay page. Only the
+app recovery phrase can recover the encrypted rows.
 <!-- quickstart:react-native:end -->
 
 ## Why use this

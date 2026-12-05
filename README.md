@@ -88,11 +88,13 @@ the recovery key and choose **I saved this key**.
 If you only want the canonical React Native example, skip the scaffold command
 and use `apps/todolist/expo` in the launch command.
 
-When you are ready for device-to-device sync, [deploy a
-relay](https://simplysync.org/self-hosting) — on Cloudflare or on your own
-server. Paste its HTTPS URL into the app's **Relay URL** setting on each device,
-then restore the same recovery key on the second device. Changes will sync through the
-ciphertext-only relay.
+For sync across real devices, [use SimplySync Cloud](https://cloud.simplysync.org/)
+or [host your own relay](https://simplysync.org/self-hosting). The engine is
+MIT-licensed. Cloud is a recurring personal relay subscription. Each subscriber
+puts their own private relay URL into the app’s **Relay URL** setting on both
+devices. Restore the same app recovery phrase on device two and add a todo on
+device one. The receipt license key recovers the Cloud relay page. Only the
+app recovery phrase can recover the encrypted rows.
 <!-- quickstart:react-native:end -->
 
 Use `web`, `cli`, `node`, `swift`, `kotlin`, `relay-go`, `relay-cloudflare`, or
@@ -108,10 +110,9 @@ bun install
 bun run docs:dev
 ```
 
-Open <http://localhost:4200> and choose **Demo**. Both browser devices work
-locally without a relay. Paste a relay URL from the [self-hosting
-guide](docs/local-first/self-hosting.md) — Cloudflare or your own server — when
-you want to test encrypted sync.
+Open <http://localhost:4200> and choose **Demo**. Load the example on Alice,
+sync Alice, then sync Bob. The disposable relay runs inside the browser tab.
+Enter a personal relay URL to repeat the exercise across real devices.
 
 ## Choose your next step
 
@@ -238,8 +239,28 @@ limitations, and source files to audit.
 
 Run `bun run docs:dev` to view the documentation site and browser demo locally.
 
-There are no tagged releases yet. [CHANGELOG.md](CHANGELOG.md) records what
-changed for adopters, including behaviour changes.
+### Pin and upgrade a starter
+
+Use a full commit hash to make the installer and the source it checks out
+reproducible. This example resolves the current public revision once. Keep the
+printed hash with your app's release record.
+
+```sh
+sync_ref=$(git ls-remote https://github.com/simply-hq/simplysync.git refs/heads/main | cut -f1)
+test "${#sync_ref}" -eq 40 || exit 1
+curl -fsSL "https://raw.githubusercontent.com/simply-hq/simplysync/$sync_ref/clone-simplysync.sh" |
+  sh -s -- --ref "$sync_ref" web my-sync-app
+git -C my-sync-app rev-parse HEAD
+git -C my-sync-app switch -c my-app
+```
+
+For an upgrade, start from your committed app branch. Fetch the new upstream
+revision and review the [changelog](CHANGELOG.md) and the changes since your
+recorded hash. Merge the reviewed revision on an upgrade branch. Git will
+surface conflicts in any upstream engines you edited. If you copied a
+scaffold, compare its canonical source under `apps/todolist` and port the
+relevant changes into your named app. Build it and restore a copy of an
+existing database on a second device before recording the new revision.
 
 ### Using an AI agent
 

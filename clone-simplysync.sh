@@ -18,7 +18,7 @@ Presets (see --list):
 
 Options:
   --repo <url-or-path>  Clone a fork or local repository
-  --ref <branch-or-tag> Clone a branch or tag (default: main)
+  --ref <git-ref>       Check out a commit, branch, or tag (default: main)
   --with-relay          Add the canonical Go relay to a client preset
   --dry-run             Print the exact selection without cloning
   --list                List presets
