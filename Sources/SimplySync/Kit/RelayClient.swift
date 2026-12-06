@@ -212,9 +212,11 @@ public struct RelayClient {
         try check(response, data)
     }
 
+    enum RetirementOutcome { case closed, notFound }
+
     /// Retire this owner after its replacement has synced. Relays supporting
     /// this endpoint require separate acknowledgement for migrated blobs.
-    func retireOwner(attachmentsMigrated: Bool) async throws -> OwnerCloseResult.Outcome {
+    func retireOwner(attachmentsMigrated: Bool) async throws -> RetirementOutcome {
         struct Body: Encodable { let ownerId: String; let attachmentsMigrated: Bool }
         struct Result: Decodable { let closed: Bool?; let code: String? }
         var request = URLRequest(url: baseURL.appendingPathComponent("v1/owner/retire"))

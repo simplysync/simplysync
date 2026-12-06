@@ -790,7 +790,10 @@ public final class SyncEngine: ObservableObject, @unchecked Sendable {
         }
         do {
             let outcome = try await client.retireOwner(attachmentsMigrated: attachmentsMigrated)
-            return OwnerCloseResult(url: base, outcome: outcome)
+            switch outcome {
+            case .closed: return OwnerCloseResult(url: base, outcome: .closed)
+            case .notFound: return OwnerCloseResult(url: base, outcome: .notFound)
+            }
         } catch let failure as SyncTransportFailure {
             return OwnerCloseResult(url: base, outcome: .failed, message: failure.message)
         } catch RelayClient.RelayError.http(let status, _) {
