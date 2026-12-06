@@ -575,6 +575,38 @@ for (const adapter of implementations()) {
       expect((await getStatus(base(), fresh)).status).toBe(404);
     });
 
+    test("guarded retirement distinguishes absence and preserves attachments until acknowledged", async () => {
+      const { who, events } = await seed(base());
+      const fresh = await createTestIdentity();
+      const retire = (identity: TestIdentity, attachmentsMigrated = false) =>
+        fetch(`${base()}/v1/owner/retire`, {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${identity.identity.relayAuth}`,
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({ ownerId: identity.identity.ownerId, attachmentsMigrated }),
+        });
+      const absent = await retire(fresh);
+      expect(absent.status).toBe(404);
+      expect(await absent.json()).toMatchObject({ code: "owner_not_found" });
+
+      const bytes = new TextEncoder().encode("attachment to migrate first");
+      const hash = await sha256Base64UrlBytes(bytes);
+      expect((await putBlob(base(), who, hash, bytes)).status).toBe(200);
+      const blocked = await retire(who);
+      expect(blocked.status).toBe(409);
+      expect(await blocked.json()).toMatchObject({ code: "attachments_require_migration" });
+      expect((await getBlob(base(), who, hash)).status).toBe(200);
+      expect(await eventIds(base(), who)).toEqual(events.map((event) => event.eventId));
+
+      for (const response of [await retire(who, true), await retire(who)]) {
+        expect(response.status).toBe(200);
+        expect(await response.json()).toMatchObject({ closed: true });
+      }
+      expect((await pullEvents(base(), who, "")).status).toBe(410);
+    });
+
     test("a closed owner hides its closed state from a wrong bearer", async () => {
       const { who } = await seed(base(), 1);
       expect((await closeOwner(base(), who)).status).toBe(200);

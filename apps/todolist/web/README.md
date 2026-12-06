@@ -19,7 +19,7 @@ sync automatically and opportunistically; the manual sequence is specific to
 the teaching demo.
 
 The documentation site also bundles this directory as its interactive demo at
-<http://localhost:4200/demo.html> when you run `bun run docs:dev`.
+<http://localhost:4200/demo.html> when you run `bun run docs:dev`. That page supplies a disposable, in-tab relay. Load a sample on Alice, sync Alice and sync Bob to see the same rows without provisioning a server. The standalone app stays local-only until you enter a URL.
 
 Create an independently named app from this exact client source with:
 

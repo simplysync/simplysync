@@ -16,6 +16,9 @@ import (
 
 // errBlobQuotaExceeded signals a blob PUT that would push the owner over
 // MaxOwnerBytes; handleBlobPut owns what that becomes on the wire.
+var errAttachmentsRequireMigration = errors.New("owner has attachments to migrate")
+var errOwnerClosed = errors.New("owner closed")
+
 var errBlobQuotaExceeded = errors.New("owner quota exceeded")
 
 // errRelayFull signals a write that would push the relay over the global
@@ -269,7 +272,7 @@ func (s *store) getOwner(ownerID string) (hash string, closed bool, found bool, 
 // closeOwner retires an owner for good: every event and blob is deleted and
 // the row is marked closed, so later pushes and pulls get 410 instead of
 // recreating it. Callers have already checked the token. Idempotent.
-func (s *store) closeOwner(ownerID string) (deletedEvents int64, deletedBlobs int64, err error) {
+func (s *store) closeOwner(ownerID string, mayDeleteBlobs bool) (deletedEvents int64, deletedBlobs int64, err error) {
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
 
@@ -278,6 +281,16 @@ func (s *store) closeOwner(ownerID string) (deletedEvents int64, deletedBlobs in
 		return 0, 0, err
 	}
 	defer tx.Rollback()
+
+	if !mayDeleteBlobs {
+		var hasBlobs bool
+		if err := tx.QueryRow(`select exists(select 1 from blobs where owner_id = ?)`, ownerID).Scan(&hasBlobs); err != nil {
+			return 0, 0, err
+		}
+		if hasBlobs {
+			return 0, 0, errAttachmentsRequireMigration
+		}
+	}
 
 	res, err := tx.Exec(`delete from events where owner_id = ?`, ownerID)
 	if err != nil {
@@ -362,6 +375,7 @@ type pushRejection int
 const (
 	pushStored pushRejection = iota
 	pushStoreFailed
+	pushOwnerClosed
 	pushEventTooLarge
 	pushOwnerQuotaExceeded
 	pushRelayFull
@@ -384,8 +398,12 @@ func (s *store) pushEvents(cfg Config, ownerID string, events []incomingEvent) p
 	defer tx.Rollback()
 
 	var current int64
-	if err := tx.QueryRow(`select stored_bytes from owners where owner_id = ?`, ownerID).Scan(&current); err != nil && err != sql.ErrNoRows {
+	var closedAt sql.NullString
+	if err := tx.QueryRow(`select stored_bytes, closed_at from owners where owner_id = ?`, ownerID).Scan(&current, &closedAt); err != nil && err != sql.ErrNoRows {
 		return pushOutcome{rejected: pushStoreFailed}
+	}
+	if closedAt.Valid {
+		return pushOutcome{rejected: pushOwnerClosed}
 	}
 
 	// Current monotonic seq counter; each newly-inserted event consumes the next.
@@ -573,6 +591,14 @@ func (s *store) putBlob(cfg Config, ownerID, hash string, bytes []byte) (stored 
 		return false, err
 	}
 	defer tx.Rollback()
+
+	var closedAt sql.NullString
+	if err := tx.QueryRow(`select closed_at from owners where owner_id = ?`, ownerID).Scan(&closedAt); err != nil {
+		return false, err
+	}
+	if closedAt.Valid {
+		return false, errOwnerClosed
+	}
 
 	res, err := tx.Exec(
 		`insert or ignore into blobs (owner_id, hash, bytes, size, created_at) values (?, ?, ?, ?, ?)`,

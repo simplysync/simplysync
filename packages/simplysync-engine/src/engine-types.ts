@@ -345,6 +345,8 @@ export type SyncFailureKind =
   | "timeout"
   | "authRejected"
   | "quotaExceeded"
+  | "readOnly"
+  | "payloadTooLarge"
   | "rateLimited"
   | "badRequest"
   | "serverError"
@@ -377,6 +379,8 @@ export type SyncState =
       // show these; the engine backs the poller off so it doesn't hammer.
       readonly terminal?: boolean;
       readonly status?: number;
+      /** When the relay reports that its rate limit resets (ISO8601). */
+      readonly retryAt?: string;
     };
 
 /**
@@ -399,6 +403,7 @@ export interface RelayStatus {
     readonly kind: SyncFailureKind;
     readonly message: string;
     readonly at: string;
+    readonly retryAt?: string;
   };
   /** Relay software version (from /v1/status, or /health when no account). */
   readonly version?: string;
@@ -604,7 +609,7 @@ export interface SyncEngine<S extends SchemaDefinition> {
    * now on — show it to the user.
    *
    * With `closeOldOwner` (default `true`) the old owner is then closed
-   * (`POST /v1/owner/close`) on each relay that has accepted the new owner's
+   * (`POST /v1/owner/retire`) on each relay that has accepted the new owner's
    * copy, and `closed` reports each relay. A relay that is unreachable or has
    * not caught up yet is reported `pending` (or `failed` if the close request
    * itself failed) and the old credential stays in secure storage until
@@ -632,9 +637,11 @@ export interface SyncEngine<S extends SchemaDefinition> {
    * Finish closing the owner an earlier {@link rekeyAppOwner} moved away from:
    * sync, then close it on every configured relay that holds the new owner's
    * copy. Returns `[]` when no close is pending. The old credential is
-   * forgotten once every configured relay reports `closed` or `notFound`.
+   * forgotten once every configured relay confirms closure or explicitly
+   * reports that the old owner is absent. Pass `attachmentsMigrated: true`
+   * only after migrating old attachments and verifying restore as the new owner.
    */
-  closePreviousAppOwner(): Promise<OwnerCloseResult[]>;
+  closePreviousAppOwner(options?: { attachmentsMigrated?: boolean }): Promise<OwnerCloseResult[]>;
   /**
    * Build an encrypted, portable full-database snapshot (every table + the
    * recovery key/phrase + sync cursors) — the file a user carries to a new main

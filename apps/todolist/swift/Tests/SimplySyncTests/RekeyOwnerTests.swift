@@ -90,6 +90,60 @@ final class RekeyOwnerTests: XCTestCase {
         }
     }
 
+    func testHTTPPushDrainsCountAndByteBoundedBatches() async throws {
+        let relay = OwnerRelay("relay.test")
+        let d = try await device([])
+        for index in 0..<1_005 {
+            XCTAssertTrue(d.engine.insert("note", ["body": .string("small \(index)")]).isOk)
+        }
+        let largeBody = String(repeating: "é", count: 90 * 1024)
+        for _ in 0..<20 {
+            XCTAssertTrue(d.engine.insert("note", ["body": .string(largeBody)]).isOk)
+        }
+        d.engine.setTransports([Transport(url: relay.url)])
+        await d.engine.sync()
+        let owner = try XCTUnwrap(d.engine.currentOwner)
+        XCTAssertEqual(relay.events(owner.id).count, 1_025)
+        XCTAssertEqual(Array(relay.pushSizes.prefix(2)), [500, 500])
+        XCTAssertGreaterThan(relay.pushSizes.count, 3)
+    }
+
+    func testReadOnlyRecoveryPullsRemoteRowsAndKeepsLocalEdit() async throws {
+        let relay = OwnerRelay("relay.test")
+        let writer = try await seeded([relay])
+        let owner = try XCTUnwrap(writer.engine.currentOwner)
+        let reader = try await device([], phrase: owner.recoveryKey)
+        XCTAssertTrue(reader.engine.insert("note", ["body": "during recovery"]).isOk)
+        relay.readOnly = true
+        reader.engine.setTransports([Transport(url: relay.url)])
+        await reader.engine.sync()
+        XCTAssertEqual(Set(allNotes(reader.engine).map(\.body)), ["alpha", "beta", "gone", "during recovery"])
+        guard case .notSynced(_, false, 402) = reader.engine.getSyncState() else {
+            return XCTFail("Expected a read-only sync failure")
+        }
+        relay.readOnly = false
+        await reader.engine.sync()
+        XCTAssertEqual(relay.events(owner.id).count, 5)
+    }
+
+    func testQuotaAndRateResetRemainVisibleAfterSuccessfulStatusProbe() async throws {
+        let relay = OwnerRelay("relay.test")
+        let d = try await seeded([relay])
+        relay.pushFailureStatus = 413
+        XCTAssertTrue(d.engine.insert("note", ["body": "still queued"]).isOk)
+        await d.engine.sync()
+        let quota = await d.engine.getRelayStatuses().first
+        XCTAssertEqual(quota?.lastFailure?.kind, "quotaExceeded")
+        XCTAssertEqual(quota?.reachable, true)
+
+        relay.pushFailureStatus = 429
+        await d.engine.sync()
+        let rate = await d.engine.getRelayStatuses().first
+        XCTAssertEqual(rate?.lastFailure?.kind, "rateLimited")
+        XCTAssertEqual(rate?.lastFailure?.retryAt, "2027-01-01T00:00:00.000Z")
+        XCTAssertEqual(rate?.reachable, true)
+    }
+
     // MARK: - rekeyAppOwner
 
     func testKeepsRowsAndTombstonesReseedsTheNewOwnerAndClosesTheOldOne() async throws {
@@ -484,7 +538,7 @@ final class DyingStorage: SecureStorage {
 }
 
 /// An owner-aware relay: TOFU bearer auth, owner-mismatch refusal, and
-/// `POST /v1/owner/close` -> 410 for every later request with the valid token.
+/// `POST /v1/owner/retire` -> 410 for every later request with the valid token.
 final class OwnerRelay {
     struct Owner {
         var token: String
@@ -510,6 +564,9 @@ final class OwnerRelay {
     private var closes: [String] = []
     private var requests = 0
     private var isOffline = false
+    private var isReadOnly = false
+    private var pushStatus: Int?
+    private var pushedCounts: [Int] = []
     private var hold: DispatchSemaphore?
     private var held = 0
 
@@ -522,6 +579,15 @@ final class OwnerRelay {
         get { lock.withLock { isOffline } }
         set { lock.withLock { isOffline = newValue } }
     }
+    var readOnly: Bool {
+        get { lock.withLock { isReadOnly } }
+        set { lock.withLock { isReadOnly = newValue } }
+    }
+    var pushFailureStatus: Int? {
+        get { lock.withLock { pushStatus } }
+        set { lock.withLock { pushStatus = newValue } }
+    }
+    var pushSizes: [Int] { lock.withLock { pushedCounts } }
     var closeCalls: [String] { lock.withLock { closes } }
     /// Every request that reached this relay, of any kind.
     var requestCount: Int { lock.withLock { requests } }
@@ -570,17 +636,34 @@ final class OwnerRelay {
                 (status, (try? JSONSerialization.data(withJSONObject: object)) ?? Data())
             }
             if let owner = owners[ownerId], owner.token != token { return reply(401, ["error": "Unauthorized"]) }
-            if path == "/v1/owner/close" {
+            if path == "/v1/owner/retire" {
                 closes.append(ownerId)
-                guard let owner = owners[ownerId] else { return reply(404, ["error": "Unknown owner"]) }
+                guard let owner = owners[ownerId] else { return reply(404, ["error": "Unknown owner", "code": "owner_not_found"]) }
                 owners[ownerId]?.events = []
                 owners[ownerId]?.closed = true
                 return reply(200, ["closed": true, "deletedEvents": owner.events.count, "deletedBlobs": 0])
             }
             if owners[ownerId]?.closed == true { return reply(410, ["error": "Owner closed"]) }
+            if path == "/v1/status", let owner = owners[ownerId] {
+                let count = owner.events.count
+                return reply(200, [
+                    "server": ["version": "test", "serverTime": ""],
+                    "account": [
+                        "ownerId": ownerId, "quotaBytes": 1000, "usedBytes": 20, "usedPct": 2,
+                        "headSeq": count, "streams": count, "events": count, "createdAt": "",
+                    ],
+                ])
+            }
             guard path == "/v1/events" else { return reply(404, ["error": "Not found"]) }
             if request.httpMethod == "POST" {
+                if isReadOnly { return reply(402, ["code": "relay_read_only"]) }
+                if pushStatus == 413 { return reply(413, ["code": "storage_quota_exceeded"]) }
+                if pushStatus == 429 { return reply(429, ["resetsAt": "2027-01-01T00:00:00.000Z"]) }
                 let push = try JSONDecoder().decode(PushBody.self, from: body)
+                guard push.events.count <= 500, body.count <= 4 * 1024 * 1024 else {
+                    return reply(413, ["code": "push_batch_too_large"])
+                }
+                pushedCounts.append(push.events.count)
                 if push.events.contains(where: { $0.ownerId != ownerId }) {
                     return reply(400, ["error": "Event owner mismatch"])
                 }

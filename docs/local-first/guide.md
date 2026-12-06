@@ -131,7 +131,6 @@ const engine = createSync({
 })(schema, {
   name: "my-app",
   transports: [], // local-only until you add a relay
-  syncIntervalMs: 5000, // poll cadence in ms; default 60000
   schemaVersion: 1,     // optional; defaults to 1
 });
 
@@ -168,7 +167,13 @@ interface SqliteDriver {
 
 - **Web:** `sql.js` (WASM) is what the browser [Demo](../../apps/docs)
   uses — see its
-  [bootstrap wiring](../../apps/todolist/web/main.tsx).
+  [bootstrap wiring](../../apps/todolist/web/main.tsx). A mutation commits to
+  in-memory SQLite first. The browser adapter saves an encrypted, chunked
+  IndexedDB snapshot asynchronously. Use `onPersistenceStateChange` to report
+  storage progress and `persistNow()` to await a save or retry a failure. An
+  interrupted save leaves the previous snapshot available on restart. If a save
+  fails while the page stays open, retry or export the in-memory edits. See the
+  [browser adapter guide](../../packages/simplysync-browser) for details.
 - **React Native:** use `createExpoSyncDeps()` from
   [`@simplysync/react-native`](../../packages/simplysync-react-native). It
   supplies Expo SQLite, SecureStore, native PBKDF2, optional SQLCipher key

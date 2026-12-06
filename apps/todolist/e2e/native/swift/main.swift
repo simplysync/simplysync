@@ -138,9 +138,13 @@ private final class TodoE2ERunner {
         case "syncExpectError":
             let result = try syncState(
                 try device(object),
-                relayURL: try string(object, "relayUrl"))
-            if case .notSynced(_, _, let status) = result {
-                return ["threw": true, "kind": failureKind(status)]
+                relayURL: try string(object, "relayUrl"), captureFailure: true)
+            if case .notSynced(let error, _, let status) = result.state {
+                var response: [String: Any] = ["threw": true, "kind": result.failure?.kind ?? failureKind(status)]
+                if let status { response["status"] = status }
+                if let error { response["message"] = error }
+                if let retryAt = result.failure?.retryAt { response["retryAt"] = retryAt }
+                return response
             }
             return ["threw": false]
 
@@ -150,6 +154,29 @@ private final class TodoE2ERunner {
                 throw RunnerError.owner("Swift owner is not ready")
             }
             return ownerJSON(owner)
+
+        case "rekey":
+            let device = try device(object)
+            let result = try runBlocking { try await device.engine.rekeyAppOwner() }
+            return [
+                "owner": ownerJSON(result.owner),
+                "previousOwnerId": result.previousOwnerId as Any? ?? NSNull(),
+            ]
+
+        case "retirePreviousOwner":
+            let device = try device(object)
+            let attachmentsMigrated = object["attachmentsMigrated"] as? Bool ?? false
+            device.engine.setTransports([Transport(url: try string(object, "relayUrl"))])
+            defer { device.engine.setTransports([]) }
+            let outcomes = try runBlocking {
+                await device.engine.sync()
+                return await device.engine.closePreviousAppOwner(attachmentsMigrated: attachmentsMigrated)
+            }
+            return ["outcomes": outcomes.map { outcome -> [String: Any] in
+                var value: [String: Any] = ["url": outcome.url, "outcome": outcome.outcome.rawValue]
+                if let message = outcome.message { value["message"] = message }
+                return value
+            }]
 
         case "restoreOwner":
             let device = try device(object)
@@ -206,7 +233,7 @@ private final class TodoE2ERunner {
     private func sync(_ device: Device, relayURL: String) throws -> [String: Int] {
         let beforeOutbox = try outboxCount(device.driver)
         let beforeRows = try rowCount(device.driver)
-        let state = try syncState(device, relayURL: relayURL)
+        let state = try syncState(device, relayURL: relayURL).state
         if case .notSynced(let error, _, let status) = state {
             throw RunnerError.sync("\(failureKind(status)): \(error ?? "sync failed")")
         }
@@ -219,15 +246,20 @@ private final class TodoE2ERunner {
         ]
     }
 
-    private func syncState(_ device: Device, relayURL: String) throws -> SyncState {
+    private func syncState(
+        _ device: Device, relayURL: String, captureFailure: Bool = false
+    ) throws -> (state: SyncState, failure: RelayStatus.Failure?) {
         device.engine.setTransports([Transport(url: relayURL)])
-        try runBlocking {
+        defer { device.engine.setTransports([]) }
+        return try runBlocking {
             await device.engine.sync()
-            return ()
+            let state = device.engine.getSyncState()
+            if captureFailure, case .notSynced = state {
+                let statuses = await device.engine.getRelayStatuses()
+                return (state, statuses.first?.lastFailure)
+            }
+            return (state, nil)
         }
-        let state = device.engine.getSyncState()
-        device.engine.setTransports([])
-        return state
     }
 
     private func outboxCount(_ driver: SQLite3Driver) throws -> Int {
@@ -301,6 +333,7 @@ private final class TodoE2ERunner {
         guard let status else { return "unreachable" }
         switch status {
         case 401, 403: return "authRejected"
+        case 402: return "readOnly"
         case 413: return "quotaExceeded"
         case 429: return "rateLimited"
         case 500...: return "serverError"

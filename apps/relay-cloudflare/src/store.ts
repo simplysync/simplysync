@@ -218,6 +218,11 @@ export async function ensureOwnerAuth(
   return { ok: true, storedBytes: owner.stored_bytes, createdAt: owner.created_at };
 }
 
+async function ownerOpen(db: D1Database, ownerId: string): Promise<boolean> {
+  return (await db.prepare(`select 1 from owners where owner_id = ? and closed_at is null`)
+    .bind(ownerId).first()) !== null;
+}
+
 export interface CloseOutcome {
   readonly deletedEvents: number;
   readonly deletedBlobs: number;
@@ -230,17 +235,36 @@ export interface CloseOutcome {
  * close that dies partway (R2 and D1 are not one transaction) is finished by
  * calling it again.
  */
-export async function closeOwner(env: Env, ownerId: string): Promise<CloseOutcome> {
-  // R2 first: the listing is the source of truth, so a retry still finds any
-  // object a failed run left behind.
+export async function closeOwner(
+  env: Env,
+  ownerId: string,
+  mayDeleteBlobs = true,
+): Promise<CloseOutcome | null> {
+  // Objects without metadata can exist after an interrupted R2 upload.
+  if (!mayDeleteBlobs) {
+    const page = await env.BLOBS.list({ prefix: `${ownerId}/`, limit: 1 });
+    if (page.objects.length > 0) return null;
+  }
+  // Fence uploads before deleting. The conditional update and blob metadata
+  // writes are serialized by D1, so a concurrent acknowledged upload makes
+  // guarded retirement fail without touching the owner's events or chunks.
+  const fence = await env.DB.prepare(
+    `update owners set closed_at = coalesce(closed_at, ?)
+       where owner_id = ?
+       and (? = 1 or not exists (select 1 from blobs where owner_id = ?))`,
+  ).bind(new Date().toISOString(), ownerId, mayDeleteBlobs ? 1 : 0, ownerId).run();
+  if ((fence.meta?.changes ?? 0) === 0) return null;
+
+  // A retry finds any object a failed cleanup left behind.
   let cursor: string | undefined;
-  do {
+  while (mayDeleteBlobs) {
     const page = await env.BLOBS.list({ prefix: `${ownerId}/`, cursor });
     if (page.objects.length > 0) {
       await env.BLOBS.delete(page.objects.map((o) => o.key));
     }
     cursor = page.truncated ? page.cursor : undefined;
-  } while (cursor);
+    if (!cursor) break;
+  }
 
   const [events, blobs] = await env.DB.batch([
     env.DB.prepare(`delete from events where owner_id = ?`).bind(ownerId),
@@ -303,7 +327,7 @@ export interface PreparedEvent {
   readonly bytes: number;
 }
 
-export type PushRejection = "owner-quota-exceeded" | "relay-full";
+export type PushRejection = "owner-quota-exceeded" | "relay-full" | "owner-closed";
 
 export type PushOutcome =
   | { readonly ok: true; readonly accepted: number; readonly duplicate: number }
@@ -352,6 +376,9 @@ export async function pushEvents(
 
   const range = await reserveSeqRange(env.DB, prepared.length);
   const accepted = await insertAndCharge(env.DB, ownerId, prepared, range);
+  if (accepted === 0 && !(await ownerOpen(env.DB, ownerId))) {
+    return { ok: false, rejection: "owner-closed" };
+  }
   return { ok: true, accepted, duplicate: prepared.length - accepted };
 }
 
@@ -464,7 +491,9 @@ async function insertAndCharge(
   const insertStmt = db.prepare(
     `insert or ignore into events
        (owner_id, event_id, device_id, envelope_json, stored_bytes, created_at, stream_id, seq)
-     values (?, ?, ?, ?, ?, ?, ?, ?)`,
+     select ?, ?, ?, ?, ?, ?, ?, ? where exists (
+       select 1 from owners where owner_id = ? and closed_at is null
+     )`,
   );
   const usageStmt = db
     .prepare(
@@ -491,6 +520,7 @@ async function insertAndCharge(
         // already rejects a present, non-empty, malformed id upstream.
         p.event.streamId || null,
         range.base + i + 1,
+        ownerId,
       ),
     ),
     usageStmt,
@@ -582,7 +612,7 @@ export function getBlob(
   return env.BLOBS.get(blobKey(ownerId, hash));
 }
 
-export type BlobRejection = "owner-quota-exceeded" | "relay-full";
+export type BlobRejection = "owner-quota-exceeded" | "relay-full" | "owner-closed";
 
 export type PutBlobOutcome =
   | { readonly ok: true; readonly stored: boolean }
@@ -633,18 +663,25 @@ export async function putBlob(
   const [, meta] = await env.DB.batch([
     env.DB.prepare(
       `update owners set stored_bytes = stored_bytes + ?
-         where owner_id = ?
+         where owner_id = ? and closed_at is null
            and not exists (
              select 1 from blobs where owner_id = ? and hash = ?
            )`,
     ).bind(bytes.length, ownerId, ownerId, hash),
     env.DB.prepare(
       `insert or ignore into blobs (owner_id, hash, size, created_at)
-       values (?, ?, ?, ?)`,
-    ).bind(ownerId, hash, bytes.length, new Date().toISOString()),
+       select ?, ?, ?, ? where exists (
+         select 1 from owners where owner_id = ? and closed_at is null
+       )`,
+    ).bind(ownerId, hash, bytes.length, new Date().toISOString(), ownerId),
   ]);
 
-  return { ok: true, stored: (meta?.meta?.changes ?? 0) > 0 };
+  const stored = (meta?.meta?.changes ?? 0) > 0;
+  if (!stored && !(await ownerOpen(env.DB, ownerId))) {
+    await env.BLOBS.delete(blobKey(ownerId, hash));
+    return { ok: false, rejection: "owner-closed" };
+  }
+  return { ok: true, stored };
 }
 
 // -----------------------------------------------------------------------------

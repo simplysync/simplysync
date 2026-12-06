@@ -117,13 +117,13 @@ describe("outbox delivery (store)", () => {
 
   test("a claimed batch is capped, so a full batch never means drained", () => {
     const { store } = makeStore(["http://a"]);
-    for (let i = 0; i < 1001; i += 1) {
+    for (let i = 0; i < 501; i += 1) {
       const eid = `e${String(i).padStart(4, "0")}`;
       store.insertPendingOutboxEvent(eid, "{}");
       store.sealOutboxEvent(eid, "{}");
     }
     const first = store.claimPushBatch("http://a");
-    expect(first.length).toBe(1000);
+    expect(first.length).toBe(500);
 
     store.markBatchDelivered(
       first.map((e) => e.eventId),

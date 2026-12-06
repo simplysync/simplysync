@@ -192,6 +192,91 @@ describe("snapshot-backed sql.js", () => {
     await closeSqlJsDatabases("maxwait-test");
   });
 
+  test("reports quota failures and retains memory and the writer lock until retry commits", async () => {
+    const backing = new MemoryStore();
+    const snapshots = createIndexedDbSnapshotStore({ store: backing });
+    let fail = false;
+    let released = false;
+    const statuses: string[] = [];
+    const errors: unknown[] = [];
+    const createDriver = createSqlJsDriverFactory({
+      store: {
+        load: snapshots.load,
+        async save(name, bytes) {
+          if (fail) throw new DOMException("storage full", "QuotaExceededError");
+          await snapshots.save(name, bytes);
+        },
+      },
+      debounceMs: 60_000,
+      acquireWriterLock: async () => ({
+        acquired: true,
+        release: async () => { released = true; },
+      }),
+      onPersistenceStateChange: ({ status }) => statuses.push(status),
+      onPersistError: (error) => errors.push(error),
+    });
+    const name = "quota-retry-test";
+    const d = await createDriver(name);
+    d.exec("create table t (id integer primary key)");
+    await persistNow(name);
+    const baseline = await snapshots.load(name);
+    d.transaction(() => d.exec("insert into t values (1)"));
+    fail = true;
+
+    await expect(closeSqlJsDatabases(name)).rejects.toThrow("storage full");
+    expect(released).toBe(false);
+    expect(await snapshots.load(name)).toEqual(baseline);
+    expect(d.select("select * from t")).toEqual([{ id: 1 }]);
+    expect(statuses).toEqual(["saving", "saved", "saving", "failed"]);
+    expect(errors).toHaveLength(1);
+
+    fail = false;
+    await persistNow(name);
+    await closeSqlJsDatabases(name);
+    expect(released).toBe(true);
+    expect(statuses.slice(-2)).toEqual(["saving", "saved"]);
+
+    const reopened = await createDriver(name);
+    expect(reopened.select("select * from t")).toEqual([{ id: 1 }]);
+    await closeSqlJsDatabases(name);
+  });
+
+  test("waits for newer edits after coalescing overlapping flushes", async () => {
+    const name = "concurrent-flush-test";
+    const statuses: string[] = [];
+    let startSave!: () => void;
+    let finishSave!: () => void;
+    const started = new Promise<void>((resolve) => { startSave = resolve; });
+    const finish = new Promise<void>((resolve) => { finishSave = resolve; });
+    let saves = 0;
+    const open = createSqlJsDriverFactory({
+      store: {
+        load: async () => null,
+        async save() {
+          if (++saves === 1) {
+            startSave();
+            await finish;
+          }
+        },
+      },
+      writerLock: "disabled",
+      debounceMs: 60_000,
+      onPersistenceStateChange: ({ status }) => statuses.push(status),
+    });
+    const d = await open(name);
+    d.exec("create table t (id integer primary key)");
+    const first = persistNow(name);
+    await started;
+    d.exec("insert into t values (1)");
+    const second = persistNow(name);
+    expect(statuses).toEqual(["saving"]);
+    finishSave();
+    await Promise.all([first, second]);
+    expect(saves).toBe(2);
+    expect(statuses).toEqual(["saving", "saved"]);
+    await closeSqlJsDatabases(name);
+  });
+
   test("requires an exclusive browser writer lock by default", async () => {
     const backing = new MemoryStore();
     const snapshots = createIndexedDbSnapshotStore({ store: backing });

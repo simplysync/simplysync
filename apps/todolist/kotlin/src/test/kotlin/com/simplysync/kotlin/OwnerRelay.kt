@@ -84,12 +84,13 @@ internal class OwnerRelay(val url: String) {
 
         override suspend fun health() = RelayClient.HealthResponse(ok = true)
 
-        override suspend fun closeOwner(): Unit = synchronized(this@OwnerRelay) {
+        override suspend fun retireOwner(attachmentsMigrated: Boolean): OwnerCloseResult.Outcome = synchronized(this@OwnerRelay) {
             val owner = gate()
             closeCalls += ownerId
-            if (owner == null) unknown()
+            if (owner == null) return@synchronized OwnerCloseResult.Outcome.NOT_FOUND
             owner.events.clear()
             owner.closed = true
+            OwnerCloseResult.Outcome.CLOSED
         }
     }
 }

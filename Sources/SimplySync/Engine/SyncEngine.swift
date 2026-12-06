@@ -732,15 +732,15 @@ public final class SyncEngine: ObservableObject, @unchecked Sendable {
     /// owner's copy. Returns `[]` when no close is pending. The old credential
     /// is forgotten once every configured relay reports `closed` or `notFound`.
     @discardableResult
-    public func closePreviousAppOwner() async -> [OwnerCloseResult] {
+    public func closePreviousAppOwner(attachmentsMigrated: Bool = false) async -> [OwnerCloseResult] {
         await bootTask.value
-        return await finishPreviousOwnerClose()
+        return await finishPreviousOwnerClose(attachmentsMigrated: attachmentsMigrated)
     }
 
     /// `closePreviousAppOwner` without the wait for boot. Boot itself calls
     /// this: its detached task can get here before `init` has assigned
     /// `bootTask`, and reading that implicitly unwrapped property then traps.
-    private func finishPreviousOwnerClose() async -> [OwnerCloseResult] {
+    private func finishPreviousOwnerClose(attachmentsMigrated: Bool = false) async -> [OwnerCloseResult] {
         let pair: (current: Identity, retiring: Identity)? = lock.withLock {
             guard let current = identity, let retiring = retiringIdentity() else { return nil }
             // A re-key that stopped before its new credential was saved leaves
@@ -766,7 +766,7 @@ public final class SyncEngine: ObservableObject, @unchecked Sendable {
                 results.append(OwnerCloseResult(url: base, outcome: .pending))
                 continue
             }
-            results.append(await closeOwner(base: base, retiring: retiring))
+            results.append(await closeOwner(base: base, retiring: retiring, attachmentsMigrated: attachmentsMigrated))
         }
         // With no relay configured nothing could be closed yet; keep the
         // credential for when one is.
@@ -780,25 +780,21 @@ public final class SyncEngine: ObservableObject, @unchecked Sendable {
         return results
     }
 
-    private func closeOwner(base: String, retiring: Identity) async -> OwnerCloseResult {
+    private func closeOwner(base: String, retiring: Identity, attachmentsMigrated: Bool) async -> OwnerCloseResult {
         // Close is a relay endpoint. An app-supplied transport (iCloud, …) keeps
         // the old owner's ciphertext in storage the phrase alone cannot reach,
         // and has nothing to call.
         guard let client = transport(for: base, identity: retiring) as? RelayClient else {
-            return OwnerCloseResult(url: base, outcome: .notFound,
-                                    message: "This transport has no owner close.")
+            return OwnerCloseResult(url: base, outcome: .failed,
+                                    message: "This transport does not support owner retirement.")
         }
         do {
-            try await client.closeOwner()
-            return OwnerCloseResult(url: base, outcome: .closed)
-        } catch RelayClient.RelayError.http(410, _) {
-            // Already closed — by an earlier attempt, or by whoever else holds
-            // the leaked token. Either way the old data is gone from this relay.
-            return OwnerCloseResult(url: base, outcome: .closed)
-        } catch RelayClient.RelayError.http(404, _) {
-            return OwnerCloseResult(url: base, outcome: .notFound)
+            let outcome = try await client.retireOwner(attachmentsMigrated: attachmentsMigrated)
+            return OwnerCloseResult(url: base, outcome: outcome)
+        } catch let failure as SyncTransportFailure {
+            return OwnerCloseResult(url: base, outcome: .failed, message: failure.message)
         } catch RelayClient.RelayError.http(let status, _) {
-            return OwnerCloseResult(url: base, outcome: .failed, message: "close failed: \(status)")
+            return OwnerCloseResult(url: base, outcome: .failed, message: "Owner retirement was not confirmed (HTTP \(status)).")
         } catch {
             return OwnerCloseResult(url: base, outcome: .failed, message: describe(error))
         }
@@ -1530,26 +1526,34 @@ public final class SyncEngine: ObservableObject, @unchecked Sendable {
         setSyncState(.syncing)
         var changed = Set<String>()
         var anySuccess = false
-        var firstFailure: (kind: String, status: Int?, message: String)?
+        var firstFailure: (kind: String, status: Int?, message: String, retryAt: String?)?
         // Contact every relay so each one's health is recorded independently
         // (per-relay entries, not collapsed to the first failure) and one bad
         // relay can't starve the rest — parity with the TS/Kotlin engines.
         for base in bases {
             do {
                 backfillOutboxForNewRelay(base: base)
-                // A full batch means more local events may remain. Drain them in
-                // this sync pass so `.synced` never means "up to 1000 pushed."
                 var pushed = 0
-                while true {
-                    let batch = try await pushOutbox(base: base, identity: identity, generation: generation)
-                    pushed += batch
-                    if batch < 1000 { break }
+                var pushFailure: Error?
+                do {
+                    while true {
+                        let batch = try await pushOutbox(base: base, identity: identity, generation: generation)
+                        if batch == 0 { break }
+                        pushed += batch
+                    }
+                } catch {
+                    let failure = classifyFailure(error)
+                    guard failure.status == 402 || failure.kind == "payloadTooLarge" else { throw error }
+                    pushFailure = failure.status == 402
+                        ? SyncTransportFailure(kind: "readOnly",
+                            message: "The relay is read-only. Local changes are queued until writes resume.")
+                        : error
                 }
                 // Nothing left to send means the post-wipe re-seed has landed and
                 // this relay holds a full copy again. Checked after the drain, so
                 // the pass that detects the wipe (push runs before pull) can't
                 // clear it.
-                if pushed == 0 { lock.withLock { reseedingRelays.remove(base) } }
+                if pushed == 0 && pushFailure == nil { lock.withLock { reseedingRelays.remove(base) } }
                 // Pull every relay page as well. A non-empty page that does not
                 // advance its cursor is a relay bug/replay; stop rather than
                 // spinning forever and retry it on the next sync. The cursor is
@@ -1568,10 +1572,11 @@ public final class SyncEngine: ObservableObject, @unchecked Sendable {
                     visitedCursors.insert(after)
                     if page.pulled == 0 || after == before { break }
                 }
-                anySuccess = true
                 lock.withLock {
                     relayHealth[base] = RelayHealth(lastSyncedAt: Self.isoNow(), lastFailure: nil)
                 }
+                if let pushFailure { throw pushFailure }
+                anySuccess = true
             } catch {
                 let failure = classifyFailure(error)
                 if firstFailure == nil { firstFailure = failure }
@@ -1580,7 +1585,7 @@ public final class SyncEngine: ObservableObject, @unchecked Sendable {
                     relayHealth[base] = RelayHealth(
                         lastSyncedAt: relayHealth[base]?.lastSyncedAt,
                         lastFailure: RelayStatus.Failure(kind: failure.kind, message: failure.message,
-                                                         at: Self.isoNow()))
+                                                         at: Self.isoNow(), retryAt: failure.retryAt))
                 }
             }
         }
@@ -1598,7 +1603,7 @@ public final class SyncEngine: ObservableObject, @unchecked Sendable {
             // A terminal failure (auth/quota/bad request) won't self-heal by retrying
             // the same batch — back the poller off. A rate limit also backs off but
             // is not "terminal" (it self-heals).
-            let terminal = ["authRejected", "quotaExceeded", "badRequest"].contains(failure.kind)
+            let terminal = ["authRejected", "quotaExceeded", "payloadTooLarge", "badRequest"].contains(failure.kind)
             if terminal || failure.kind == "rateLimited" {
                 lock.withLock { pollIntervalMs = backoffPollMs }
             }
@@ -1609,23 +1614,30 @@ public final class SyncEngine: ObservableObject, @unchecked Sendable {
     /// Map a thrown sync error to the TS `classifyError` taxonomy. HTTP errors
     /// carry a status; anything else (URLError etc.) is network-level, which we
     /// read as unreachable.
-    private func classifyFailure(_ error: Error) -> (kind: String, status: Int?, message: String) {
+    private func classifyFailure(_ error: Error) -> (kind: String, status: Int?, message: String, retryAt: String?) {
         if let failure = error as? SyncTransportFailure {
-            return (failure.kind, nil, failure.message)
+            return (failure.kind, failure.kind == "readOnly" ? 402 : nil, failure.message, nil)
         }
-        if let e = error as? RelayClient.RelayError, case .http(let status, _) = e {
+        if let e = error as? RelayClient.RelayError, case .http(let status, let body) = e {
+            struct RelayErrorBody: Decodable { let code: String?; let error: String?; let resetsAt: String? }
+            let detail = try? JSONDecoder().decode(RelayErrorBody.self, from: Data(body.utf8))
+            let oversized = ["push_batch_too_large", "event_too_large"].contains(detail?.code ?? "") ||
+                ["Payload too large", "Too many events in one push", "Event is too large"].contains(detail?.error ?? "")
             let kind: String
             switch status {
             case 401, 403: kind = "authRejected"
-            case 413: kind = "quotaExceeded"
+            case 413: kind = oversized ? "payloadTooLarge" : "quotaExceeded"
             case 429: kind = "rateLimited"
             case 500...: kind = "serverError"
             case 400...: kind = "badRequest"
             default: kind = "unknown"
             }
-            return (kind, status, describe(error))
+            let message = detail?.code == "owner_limit_reached"
+                ? "The relay has no free identity slot. Free a different slot to upload this owner."
+                : describe(error)
+            return (kind, status, message, status == 429 ? detail?.resetsAt : nil)
         }
-        return ("unreachable", nil, describe(error))
+        return ("unreachable", nil, describe(error), nil)
     }
 
     private func pushOutbox(base: String, identity: Identity, generation: Int) async throws -> Int {
@@ -1635,6 +1647,9 @@ public final class SyncEngine: ObservableObject, @unchecked Sendable {
         // relay drain the outbox and starve the rest. Outbox event_ids are this device's own
         // HLCs — monotonically increasing — so a string high-water mark paginates correctly.
         // On upgrade the cursor is unset and starts at "" (re-push once; relay dedupes).
+        guard let relay = transport(for: base, identity: identity) else { return 0 }
+        let http = relay as? RelayClient
+        let limit = http == nil ? 1_000 : RelayClient.maxPushEvents
         let cursorKey = "push:\(base)"
         let pending: [(eventId: String, json: String)] = lock.withLock {
             // A re-key swapped the owner after this pass took its snapshot: the
@@ -1643,7 +1658,7 @@ public final class SyncEngine: ObservableObject, @unchecked Sendable {
             guard isCurrent(identity, generation) else { return [] }
             let after = store.getMeta(cursorKey) ?? ""
             guard let rows = try? store.driver?.select(
-                "select event_id, envelope_json from \"\(Store.outboxTable)\" where event_id > ? order by event_id asc limit 1000",
+                "select event_id, envelope_json from \"\(Store.outboxTable)\" where event_id > ? order by event_id asc limit \(limit)",
                 [.text(after)])
             else { return [] }
             return rows.compactMap { row in
@@ -1653,13 +1668,32 @@ public final class SyncEngine: ObservableObject, @unchecked Sendable {
                 return nil
             }
         }
-        if pending.isEmpty { return 0 }
-        let envelopes = pending.compactMap { item -> SyncEnvelope? in
-            guard let data = item.json.data(using: .utf8) else { return nil }
-            return try? JSONDecoder().decode(SyncEnvelope.self, from: data)
+        guard let first = pending.first else { return 0 }
+        let decoder = JSONDecoder()
+        let envelopes = try pending.map { item in
+            try decoder.decode(SyncEnvelope.self, from: Data(item.json.utf8))
         }
-        guard let relay = transport(for: base, identity: identity) else { return 0 }
-        _ = try await relay.push(envelopes)
+        var count = try http?.pushBodyPrefixCount(envelopes) ?? envelopes.count
+        guard count > 0 else {
+            throw SyncTransportFailure(kind: "payloadTooLarge",
+                message: "Event \(first.eventId) exceeds the 4 MiB relay push limit. Reduce the size of the local record before syncing.")
+        }
+        while true {
+            do {
+                _ = try await relay.push(Array(envelopes.prefix(count)))
+                break
+            } catch {
+                let failure = classifyFailure(error)
+                guard http != nil, failure.kind == "payloadTooLarge" else { throw error }
+                guard lock.withLock({ isCurrent(identity, generation) }) else { return 0 }
+                guard count > 1 else {
+                    throw SyncTransportFailure(kind: "payloadTooLarge",
+                        message: "Event \(first.eventId) exceeds the relay's event size limit. This event is still queued locally.")
+                }
+                count /= 2
+            }
+        }
+        let submitted = pending.prefix(count)
         let pushedAt = Self.isoNow()
         lock.withLock {
             // The owner changed while this request was in flight (restore/reset
@@ -1668,15 +1702,15 @@ public final class SyncEngine: ObservableObject, @unchecked Sendable {
             // its first backfill. A snapshot import of the same owner emptied
             // the outbox just the same, hence the generation.
             guard isCurrent(identity, generation) else { return }
-            for item in pending {
+            for item in submitted {
                 // `pushed_at` marks "reached at least one relay" — keep the earliest via coalesce.
                 try? store.driver?.exec(
                     "update \"\(Store.outboxTable)\" set pushed_at = coalesce(pushed_at, ?) where event_id = ?",
                     [.text(pushedAt), .text(item.eventId)])
             }
-            if let last = pending.last?.eventId { store.setMeta(cursorKey, last) }
+            if let last = submitted.last?.eventId { store.setMeta(cursorKey, last) }
         }
-        return pending.count
+        return count
     }
 
     /// A relay added after the bounded outbox was pruned still needs the current
@@ -2071,7 +2105,6 @@ public final class SyncEngine: ObservableObject, @unchecked Sendable {
         do {
             let body = try await relay.status()
             status.reachable = true
-            status.lastFailure = nil
             status.version = body.server.version
             status.usedBytes = body.account.usedBytes
             status.quotaBytes = body.account.quotaBytes
@@ -2099,7 +2132,7 @@ public final class SyncEngine: ObservableObject, @unchecked Sendable {
             } else {
                 let failure = classifyFailure(error)
                 status.lastFailure = RelayStatus.Failure(kind: failure.kind, message: failure.message,
-                                                         at: Self.isoNow())
+                                                         at: Self.isoNow(), retryAt: failure.retryAt)
             }
         }
         return status

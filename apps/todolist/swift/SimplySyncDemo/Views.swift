@@ -216,6 +216,12 @@ struct TodoView: View {
         NavigationStack {
             VStack(spacing: 0) {
                 relayBar
+                if model.relayURLString.isEmpty {
+                    Text("[Use SimplySync Cloud](https://cloud.simplysync.org/) or [host your own relay](https://simplysync.org/self-hosting). Keep your personal Cloud URL private.")
+                        .font(.footnote)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal)
+                }
                 addBar
                 List {
                     ForEach(todos.rows) { todo in
@@ -298,6 +304,8 @@ struct TodoView: View {
             case .syncing: return ("syncing", .orange)
             case .synced: return ("synced", .green)
             case .notSynced(_, _, let status):
+                if status == 402 { return ("read-only", .orange) }
+                if status == 429 { return ("rate limited", .orange) }
                 if let status { return ("HTTP \(status)", .red) }
                 return ("offline", .red)
             }

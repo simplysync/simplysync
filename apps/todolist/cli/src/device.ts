@@ -134,7 +134,6 @@ export async function openDevice(options: DeviceOptions): Promise<TodoEngine> {
     ...(options.relayUrl
       ? { transports: [{ url: options.relayUrl }] }
       : {}),
-    syncIntervalMs: 1000,
   });
 
   await engine.ready;
