@@ -36,9 +36,13 @@ export function createEncryptedSecureStorage(
         false,
         ["encrypt", "decrypt"],
       );
+      if (store.putKeyIfAbsent) return store.putKeyIfAbsent(keyName, created);
       await store.set("keys", keyName, created);
       return created;
-    })();
+    })().catch((error) => {
+      keyPromise = null;
+      throw error;
+    });
     return keyPromise;
   };
 

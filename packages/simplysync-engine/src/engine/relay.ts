@@ -13,7 +13,6 @@ import type {
   Transport,
 } from "../engine-types.js";
 import {
-  OUTBOX_PUSH_BATCH,
 } from "./constants.js";
 import type { QueryCache } from "./query-cache.js";
 import type { EngineState } from "./state.js";
@@ -133,12 +132,34 @@ export function createRelaySync(
     });
   };
 
-  const httpError = (op: string, status: number): Error => {
-    const err = new Error(`${op} failed: ${status}`) as Error & {
-      status?: number;
-    };
-    err.status = status;
-    return err;
+  type RelayFailure = {
+    kind: SyncFailureKind;
+    status?: number;
+    message: string;
+    retryAt?: string;
+  };
+
+  const httpError = async (op: string, response: Response): Promise<Error> => {
+    const { status } = response;
+    const body = status === 429 || status === 413 || status === 403
+      ? await response.json().catch(() => null) as { code?: string; resetsAt?: string; error?: string } | null
+      : null;
+    const message = status === 402 && op === "push"
+      ? "The relay is read-only. Local changes are queued until writes resume."
+      : body?.code === "owner_limit_reached"
+        ? "The relay has no free identity slot. Free a different slot to upload this owner."
+        : `${op} failed: ${status}`;
+    const retryAt = body?.resetsAt;
+    const oversized = body?.code === "push_batch_too_large" || body?.code === "event_too_large" ||
+      body?.error === "Payload too large" || body?.error === "Event is too large" ||
+      body?.error === "Too many events in one push";
+    return Object.assign(new Error(message), {
+      status,
+      retryAt: retryAt && Number.isFinite(Date.parse(retryAt)) ? retryAt : undefined,
+      kind: status === 402 && op === "push"
+        ? "readOnly"
+        : status === 413 && oversized ? "payloadTooLarge" : undefined,
+    });
   };
 
   // A 200 whose body is not a pull page. Classified as the relay's fault rather
@@ -157,6 +178,7 @@ export function createRelaySync(
   const TERMINAL_KINDS = new Set<SyncFailureKind>([
     "authRejected",
     "quotaExceeded",
+    "payloadTooLarge",
     "badRequest",
   ]);
 
@@ -165,12 +187,12 @@ export function createRelaySync(
   // offline (when the platform tells us) or otherwise unreachable.
   const classifyError = (
     caught: unknown,
-  ): { kind: SyncFailureKind; status?: number; message: string } => {
+  ): RelayFailure => {
     const status = (caught as { status?: number } | undefined)?.status;
     const message = caught instanceof Error ? caught.message : String(caught);
-    const preclassified = (caught as { kind?: SyncFailureKind } | undefined)
-      ?.kind;
-    if (preclassified) return { kind: preclassified, message };
+    const details = caught as Partial<RelayFailure> | undefined;
+    const retryAt = details?.retryAt;
+    if (details?.kind) return { kind: details.kind, status, message, retryAt };
     // A runtime that ignores the abort reason rejects with a bare AbortError.
     // Only the request deadline aborts relay calls, so that is a timeout.
     if ((caught as { name?: string } | undefined)?.name === "AbortError") {
@@ -183,7 +205,7 @@ export function createRelaySync(
       else if (status === 429) kind = "rateLimited";
       else if (status >= 500) kind = "serverError";
       else if (status >= 400) kind = "badRequest";
-      return { kind, status, message };
+      return { kind, status, message, retryAt };
     }
     const offline =
       typeof navigator !== "undefined" &&
@@ -241,20 +263,47 @@ export function createRelaySync(
   const pushOutbox = async (baseUrl: string): Promise<number> => {
     const { identity, driver } = state;
     if (!identity || !driver) return 0;
-    const events = store.claimPushBatch(baseUrl);
+    const maxBytes = 4 * 1024 * 1024;
+    const prefix = `{"ownerId":${JSON.stringify(identity.ownerId)},"events":[`;
+    const suffix = "]}";
+    const utf8 = new TextEncoder();
+    let bytes = utf8.encode(prefix + suffix).length;
+    const events: Array<ReturnType<typeof store.claimPushBatch>[number]> = [];
+    for (const event of store.claimPushBatch(baseUrl)) {
+      const size = utf8.encode(event.envelopeJson).length;
+      const nextBytes = bytes + size + (events.length === 0 ? 0 : 1);
+      if (nextBytes > maxBytes) {
+        if (events.length > 0) break;
+        throw Object.assign(new Error(
+          `Event ${event.eventId} exceeds the 4 MiB relay push limit. Reduce the size of the local record before syncing.`,
+        ), { kind: "payloadTooLarge" });
+      }
+      events.push(event);
+      bytes = nextBytes;
+    }
     if (events.length === 0) return 0;
-    const response = await fetchImpl(`${baseUrl}/v1/events`, {
-      method: "POST",
-      headers: {
-        Authorization: `Bearer ${identity.relayAuth}`,
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify({
-        ownerId: identity.ownerId,
-        events: events.map((e) => JSON.parse(e.envelopeJson)),
-      }),
-    });
-    if (!response.ok) throw httpError("push", response.status);
+    while (true) {
+      const response = await fetchImpl(`${baseUrl}/v1/events`, {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${identity.relayAuth}`,
+          "Content-Type": "application/json",
+        },
+        body: prefix + events.map((event) => event.envelopeJson).join(",") + suffix,
+      });
+      if (state.identity !== identity) return 0;
+      if (response.ok) break;
+      const error = await httpError("push", response);
+      if (classifyError(error).kind !== "payloadTooLarge") throw error;
+      if (events.length === 1) {
+        throw Object.assign(new Error(
+          `Event ${events[0]!.eventId} exceeds the relay's event size limit. This event is still queued locally.`,
+        ), { kind: "payloadTooLarge", status: 413 });
+      }
+      // A relay with a lower configured request cap, or an individually
+      // oversized event, rejected the entire batch. Confirm a smaller prefix.
+      events.length = Math.floor(events.length / 2);
+    }
     // The owner changed while this request was in flight (restore/reset wiped
     // the outbox). Recording delivery now would write the OLD owner's push
     // cursor into the NEW owner's metadata, which skips its first backfill.
@@ -298,7 +347,7 @@ export function createRelaySync(
   // currently-configured relay has acked, so relays added mid-drain (or a
   // relay that was down) are retried on later syncs. Failures never throw:
   // purging is space reclamation, not sync correctness.
-  const drainPurgeQueue = async (bases: string[]): Promise<void> => {
+  const drainPurgeQueue = async (bases: string[], readOnlyRelays: Set<string>): Promise<void> => {
     const { identity, driver } = state;
     if (!identity || !driver) return;
     const entries = store.listPurgeQueue();
@@ -318,6 +367,7 @@ export function createRelaySync(
       })),
     );
     for (const base of bases) {
+      if (readOnlyRelays.has(base)) continue;
       const pending = withIds.filter((e) => !e.ackedBases.includes(base));
       for (let i = 0; i < pending.length; i += COMPACT_STREAMS_BATCH) {
         const batch = pending.slice(i, i + COMPACT_STREAMS_BATCH);
@@ -496,7 +546,7 @@ export function createRelaySync(
       if (after !== "") handleWipedRelay(baseUrl);
       return result;
     }
-    if (!response.ok) throw httpError("pull", response.status);
+    if (!response.ok) throw await httpError("pull", response);
     const body = (await response.json()) as {
       events?: unknown;
       nextCursor?: unknown;
@@ -680,9 +730,8 @@ export function createRelaySync(
       if (bases.length === 0) return;
       const changed = new Set<string>();
       let anySuccess = false;
-      let firstFailure:
-        | { kind: SyncFailureKind; status?: number; message: string }
-        | undefined;
+      let firstFailure: RelayFailure | undefined;
+      const readOnlyRelays = new Set<string>();
       // Contact every relay so each one's health is recorded independently
       // (per-relay log entries, not collapsed to the first failure).
       for (const base of bases) {
@@ -712,17 +761,24 @@ export function createRelaySync(
                 applied,
               },
             });
-          while (true) {
-            const batch = await pushOutbox(base);
-            pushed += batch;
-            if (batch > 0) emitProgress();
-            // Partial batch = outbox drained. Full means the Store capped it.
-            if (batch < OUTBOX_PUSH_BATCH) break;
+          let pushFailure: unknown;
+          try {
+            while (true) {
+              const batch = await pushOutbox(base);
+              if (batch === 0) break;
+              pushed += batch;
+              emitProgress();
+            }
+          } catch (caught) {
+            const failure = classifyError(caught);
+            if (failure.kind !== "readOnly" && failure.kind !== "payloadTooLarge") throw caught;
+            if (failure.kind === "readOnly") readOnlyRelays.add(base);
+            pushFailure = caught;
           }
           // Nothing left to send means the post-wipe re-seed has landed and
           // this relay holds a full copy again. Checked after the drain, so the
           // pass that detects the wipe (push runs before pull) can't clear it.
-          if (pushed === 0) reseedingRelays.delete(base);
+          if (pushed === 0 && !pushFailure) reseedingRelays.delete(base);
           const r: PullResult = {
             changed,
             pulled: 0,
@@ -736,7 +792,7 @@ export function createRelaySync(
             const cursorBefore = store.pullCursor(base) ?? "";
             const page = await pullAndApply(
               base,
-              firstPage ? waitFor(base) : 0,
+              firstPage && !pushFailure ? waitFor(base) : 0,
               visitedCursors,
             );
             const cursorAfter = store.pullCursor(base) ?? "";
@@ -761,7 +817,7 @@ export function createRelaySync(
             if (!advanced) break; // counted once — don't spin on a stuck cursor
             emitProgress();
           }
-          anySuccess = true;
+          if (!pushFailure) anySuccess = true;
           relayHealth.set(base, { lastSyncedAt: new Date().toISOString() });
           // Keep diagnostics useful without writing an identical success row on
           // every idle poll. Browser drivers snapshot after writes, so logging
@@ -787,6 +843,7 @@ export function createRelaySync(
               message: `decrypt: ${r.decryptFailures}, apply: ${r.applyFailures}`,
             });
           }
+          if (pushFailure) throw pushFailure;
         } catch (caught) {
           const failure = classifyError(caught);
           if (!firstFailure) firstFailure = failure;
@@ -798,6 +855,7 @@ export function createRelaySync(
             lastFailure: {
               kind: failure.kind,
               message: failure.message,
+              retryAt: failure.retryAt,
               at: new Date().toISOString(),
             },
           });
@@ -823,7 +881,7 @@ export function createRelaySync(
       // Keep draining entries written by older app versions so an upgrade does
       // not strand compactions that were already requested. A failed relay stays
       // pending and is retried on the next sync.
-      await drainPurgeQueue(bases);
+      await drainPurgeQueue(bases, readOnlyRelays);
 
       // Availability needs one completed replica, not acknowledgements from all
       // replicas. App recovery/write gates must keep this distinction too;
@@ -847,6 +905,7 @@ export function createRelaySync(
           kind: firstFailure.kind,
           terminal,
           status: firstFailure.status,
+          retryAt: firstFailure.retryAt,
         });
         // A terminal failure (auth/quota/bad event) or rate-limit won't self-heal
         // by retrying the same batch immediately — slow the poller so it stops
@@ -971,7 +1030,7 @@ export function createRelaySync(
           : undefined;
         return { ...bare, reachable: alive.ok, version: body?.version };
       }
-      if (!response.ok) throw httpError("status", response.status);
+      if (!response.ok) throw await httpError("status", response);
       const body = (await response.json()) as StatusResponse;
       // The relay still knows the owner but holds nothing for it while we have
       // pulled from it before: it was truncated or restored from an older
@@ -994,7 +1053,6 @@ export function createRelaySync(
       return {
         ...bare,
         reachable: true,
-        lastFailure: undefined,
         reseeding: reseedingRelays.has(base) || undefined,
         version: body.server?.version,
         usedBytes: body.account?.usedBytes,
@@ -1012,6 +1070,7 @@ export function createRelaySync(
         lastFailure: {
           kind: failure.kind,
           message: failure.message,
+          retryAt: failure.retryAt,
           at: new Date().toISOString(),
         },
       };

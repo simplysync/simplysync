@@ -22,7 +22,7 @@
       } },
     { "do": "syncExpectError", "device": "A", "relay": "small", "capture": "error" },
     { "assert": "equals", "actual": "$error.threw", "expected": true },
-    { "assert": "equals", "actual": "$error.kind", "expected": "quotaExceeded" },
+    { "assert": "equals", "actual": "$error.kind", "expected": "payloadTooLarge" },
 
     { "do": "sync", "device": "A", "relay": "r1" },
     { "do": "sync", "device": "B", "relay": "r1" },

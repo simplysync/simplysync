@@ -115,6 +115,23 @@ public struct RelayClient {
 
     public enum RelayError: Error { case http(status: Int, body: String), badURL }
 
+    static let maxPushEvents = 500
+    static let maxPushBytes = 4 * 1024 * 1024
+
+    /// Measure with the same JSON encoder used for the actual request.
+    func pushBodyPrefixCount(_ events: [SyncEnvelope]) throws -> Int {
+        let encoder = JSONEncoder()
+        var bytes = try encoder.encode(PushBody(ownerId: ownerId, events: [])).count
+        var count = 0
+        for event in events.prefix(Self.maxPushEvents) {
+            let size = try encoder.encode(event).count + (count == 0 ? 0 : 1)
+            guard bytes + size <= Self.maxPushBytes else { break }
+            bytes += size
+            count += 1
+        }
+        return count
+    }
+
     /// POST /v1/events — upload local events. Idempotent: the relay dedupes by
     /// `(ownerId, eventId)`.
     public func push(_ events: [SyncEnvelope]) async throws -> PushResult {
@@ -193,6 +210,36 @@ public struct RelayClient {
         request.httpBody = try JSONEncoder().encode(["ownerId": ownerId])
         let (data, response) = try await session.data(for: request)
         try check(response, data)
+    }
+
+    enum RetirementOutcome { case closed, notFound }
+
+    /// Retire this owner after its replacement has synced. Relays supporting
+    /// this endpoint require separate acknowledgement for migrated blobs.
+    func retireOwner(attachmentsMigrated: Bool) async throws -> RetirementOutcome {
+        struct Body: Encodable { let ownerId: String; let attachmentsMigrated: Bool }
+        struct Result: Decodable { let closed: Bool?; let code: String? }
+        var request = URLRequest(url: baseURL.appendingPathComponent("v1/owner/retire"))
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.setValue("Bearer \(relayAuth)", forHTTPHeaderField: "Authorization")
+        request.httpBody = try JSONEncoder().encode(Body(
+            ownerId: ownerId, attachmentsMigrated: attachmentsMigrated
+        ))
+        let (data, response) = try await session.data(for: request)
+        let result = try? JSONDecoder().decode(Result.self, from: data)
+        if (response as? HTTPURLResponse)?.statusCode == 404, result?.code == "owner_not_found" {
+            return .notFound
+        }
+        if result?.code == "attachments_require_migration" {
+            throw SyncTransportFailure(kind: "attachmentsRequireMigration",
+                message: "Migrate and verify the old owner's attachments before retrying retirement.")
+        }
+        try check(response, data)
+        guard result?.closed == true else {
+            throw SyncTransportFailure(kind: "serverError", message: "Owner retirement was not confirmed.")
+        }
+        return .closed
     }
 
     /// HEAD /v1/blobs/:hash — whether the relay already holds this chunk.

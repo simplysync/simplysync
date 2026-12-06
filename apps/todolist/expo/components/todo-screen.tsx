@@ -4,6 +4,7 @@ import {
   Alert,
   FlatList,
   Keyboard,
+  Linking,
   KeyboardAvoidingView,
   Platform,
   Pressable,
@@ -131,6 +132,14 @@ export function TodoScreen() {
     Keyboard.dismiss();
     if (transport) await syncNow();
   }, [relayDraft, syncNow]);
+
+  async function openRelayGuide(url: string) {
+    try {
+      await Linking.openURL(url);
+    } catch {
+      setActionError(`Open ${url} in your browser.`);
+    }
+  }
 
   const restoreOwner = useCallback(async () => {
     const recoveryKey = restoreDraft.trim();
@@ -350,6 +359,18 @@ export function TodoScreen() {
             </Pressable>
           </View>
 
+          <Text style={styles.hint}>
+            <Text accessibilityRole="link" style={styles.relayLink}
+              onPress={() => void openRelayGuide("https://cloud.simplysync.org/")}>
+              Use SimplySync Cloud
+            </Text>
+            {" or "}
+            <Text accessibilityRole="link" style={styles.relayLink}
+              onPress={() => void openRelayGuide("https://simplysync.org/self-hosting")}>
+              host your own relay
+            </Text>. Keep your personal Cloud URL private.
+          </Text>
+
           <Text style={styles.sectionLabel}>ADD A DEVICE</Text>
           {ownerLoading ? (
             <ActivityIndicator style={styles.ownerLoading} />
@@ -548,6 +569,12 @@ function syncLabel(state: ReturnType<typeof useSyncState>): {
     case "SyncStateIsSynced":
       return { label: "Up to date", ok: true };
     case "SyncStateIsNotSynced":
+      if (state.kind === "readOnly") {
+        return { label: "Relay is read-only. Local edits stay queued.", ok: false };
+      }
+      if (state.kind === "rateLimited" && state.retryAt) {
+        return { label: `Relay allowance resets ${new Date(state.retryAt).toLocaleString()}.`, ok: false };
+      }
       return { label: state.error ?? "Saved locally", ok: false };
     default:
       return { label: "Saved locally", ok: false };
@@ -716,6 +743,7 @@ const styles = StyleSheet.create({
   ownerId: { color: ink, fontFamily: "Courier", fontSize: 12 },
   link: { color: green, fontSize: 13, fontWeight: "700" },
   hint: { color: muted, fontSize: 13, lineHeight: 19 },
+  relayLink: { color: green, textDecorationLine: "underline" },
   warning: { color: "#8d3026", fontSize: 13, lineHeight: 19 },
   dangerLink: { color: "#a34135", fontSize: 13, fontWeight: "700" },
   secret: {

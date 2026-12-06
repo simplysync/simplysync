@@ -30,7 +30,10 @@ class AssertionError extends Error {}
 export class Harness {
   private runners = new Map<Platform, Runner>();
 
-  constructor(private workDir: string) {
+  constructor(
+    private workDir: string,
+    private readonly startRelay: (settings: Record<string, string>) => Promise<Endpoint> = launchRelay,
+  ) {
     mkdirSync(workDir, { recursive: true });
   }
 
@@ -107,7 +110,7 @@ export class Harness {
       relays.set(
         spec.id,
         spec.rejectStatus === undefined
-          ? await launchRelay(spec.env ?? {})
+          ? await this.startRelay(spec.env ?? {})
           : rejectingEndpoint(spec.rejectStatus),
       );
     }
@@ -157,6 +160,14 @@ export class Harness {
         });
       case "owner":
         return this.send(dev(), { cmd: "owner" });
+      case "rekey":
+        return this.send(dev(), { cmd: "rekey" });
+      case "retirePreviousOwner":
+        return this.send(dev(), {
+          cmd: "retirePreviousOwner",
+          relayUrl: this.relayUrl(step.relay, ctx),
+          attachmentsMigrated: step.attachmentsMigrated === true,
+        });
       case "restoreOwner":
         return this.send(dev(), {
           cmd: "restoreOwner",

@@ -299,9 +299,9 @@ export const createSync =
         await booted();
         return lifecycle.rekeyAppOwner(options);
       },
-      async closePreviousAppOwner() {
+      async closePreviousAppOwner(options) {
         await booted();
-        return lifecycle.closePreviousAppOwner();
+        return lifecycle.closePreviousAppOwner(options);
       },
       async exportDatabase(options) {
         await booted();

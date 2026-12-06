@@ -854,7 +854,9 @@ export function createLifecycle(
   // storage under `retiringKey` until then, so a crash, an unreachable relay
   // or a relay still uploading only delays the close; this runs again at boot
   // and whenever the app calls it.
-  const closePreviousAppOwner = async (): Promise<OwnerCloseResult[]> => {
+  const closePreviousAppOwner = async (
+    options?: { attachmentsMigrated?: boolean },
+  ): Promise<OwnerCloseResult[]> => {
     const current = state.identity;
     const retiring = await tryDeriveIdentity(
       await deps.secureStorage.getItem(retiringKey),
@@ -877,20 +879,26 @@ export function createLifecycle(
         continue;
       }
       try {
-        const res = await fetchImpl(`${url}/v1/owner/close`, {
+        const res = await fetchImpl(`${url}/v1/owner/retire`, {
           method: "POST",
           headers: {
             Authorization: `Bearer ${retiring.relayAuth}`,
             "Content-Type": "application/json",
           },
-          body: JSON.stringify({ ownerId: retiring.ownerId }),
+          body: JSON.stringify({
+            ownerId: retiring.ownerId,
+            attachmentsMigrated: options?.attachmentsMigrated === true || undefined,
+          }),
         });
-        // 410: already closed — by an earlier attempt, or by whoever else holds
-        // the leaked token. Either way the old data is gone from this relay.
-        if (res.ok || res.status === 410) results.push({ url, outcome: "closed" });
-        else if (res.status === 404) results.push({ url, outcome: "notFound" });
-        else {
-          results.push({ url, outcome: "failed", message: `close failed: ${res.status}` });
+        const body = await res.json().catch(() => null) as { closed?: boolean; code?: string } | null;
+        if (res.ok && body?.closed === true) results.push({ url, outcome: "closed" });
+        else if (res.status === 404 && body?.code === "owner_not_found") {
+          results.push({ url, outcome: "notFound" });
+        } else {
+          const message = body?.code === "attachments_require_migration"
+            ? "Migrate and verify the old owner's attachments before retrying retirement."
+            : `Owner retirement was not confirmed (HTTP ${res.status}).`;
+          results.push({ url, outcome: "failed", message });
         }
       } catch (caught) {
         results.push({

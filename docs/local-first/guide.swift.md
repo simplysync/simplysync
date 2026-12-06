@@ -97,7 +97,6 @@ let deps = SyncEngineDeps(
 let engine = createSync(deps)(appSchema, SyncEngineConfig(
     name: "my-app",
     transports: [], // local-only until you add a relay
-    syncIntervalMs: 3000,                                   // poll cadence
     schemaVersion: 1))                                      // optional; default 1
 
 await engine.ready // resolves once boot settles; it never throws

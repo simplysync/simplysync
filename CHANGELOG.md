@@ -3,12 +3,24 @@
 All notable changes to SimplySync are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
-SimplySync has no tagged releases yet, so sections are dated at natural cut
-points in the history instead of carrying version numbers. Entries marked
+Entries marked
 **Behaviour change** alter what existing adopters (app developers or relay
 operators) observe without any code change on their side.
 
-## [Unreleased]
+## 0.1.0 — 2026-12-06
+
+- HTTP clients on TypeScript, Swift and Kotlin split large outboxes at the
+  relay's event and serialized request limits. Read-only recovery pulls remote
+  rows while retaining queued local edits. Rate-limit diagnostics include the
+  reset time when the relay supplies it.
+- **Behaviour change:** retiring a previous recovery phrase requires a relay
+  that explicitly confirms retirement or absence. Upgrade self-hosted relays
+  before closing an old owner. Apps with stored attachments must migrate the
+  chunks and acknowledge that migration.
+- The browser adapter saves encrypted SQLite snapshots in atomic chunks and
+  reads existing single-value snapshots. The web starter shows save failures
+  and offers retry and encrypted export. The docs demo includes an in-tab
+  relay for trying two devices.
 
 ### Added
 

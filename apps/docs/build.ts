@@ -920,7 +920,7 @@ function demoHtml(assetVersion: string, scriptName: string): string {
       ${THEME_TOGGLE}
     </div>
   </div>
-  <div id="app"></div>
+  <div id="app" data-disposable-relay></div>
   <script type="module" src="${scriptName}"></script>
   ${SITE_SCRIPT}
 </body>
