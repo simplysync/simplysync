@@ -3,12 +3,11 @@
 All notable changes to SimplySync are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
-SimplySync has no tagged releases yet, so sections are dated at natural cut
-points in the history instead of carrying version numbers. Entries marked
+Entries marked
 **Behaviour change** alter what existing adopters (app developers or relay
 operators) observe without any code change on their side.
 
-## [Unreleased]
+## 0.1.0 — 2026-12-06
 
 - HTTP clients on TypeScript, Swift and Kotlin split large outboxes at the
   relay's event and serialized request limits. Read-only recovery pulls remote
