@@ -17,7 +17,7 @@ The project lives at [simplysync/simplysync](https://github.com/simplysync/simpl
 Read the [developer guide](docs/local-first/README.md) or
 [browse the docs site](https://simplysync.github.io/simplysync/docs.html).
 Open issues and pull requests in the canonical repository.
-[simply-hq/simplysync](https://github.com/simply-hq/simplysync) mirrors its Git branches and tags.
+SimplySync moved here from [simply-hq/simplysync](https://github.com/simply-hq/simplysync).
 
 ## How it works
 
