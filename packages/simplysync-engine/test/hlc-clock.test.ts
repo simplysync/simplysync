@@ -6,7 +6,7 @@ import { createEngineState } from "../src/engine/state";
 import { createClock, createStore } from "../src/engine/store";
 
 // No schema/driver needed: `createClock`'s `persist()` writes through
-// `store.setMeta`, which no-ops when `state.driver` is null (see store.ts) —
+// `store.setMeta`, which no-ops when `state.driver` is null (see store/meta.ts) —
 // so these tests exercise the clock's in-memory logic directly, the way
 // `purge.test.ts` builds a bare `state`/`store` pair for store-level tests.
 function makeClock() {
@@ -27,7 +27,7 @@ describe("observeHlc: drift clamp", () => {
 
     clock.observeHlc(remote);
 
-    // 5 minutes is the documented MAX_DRIFT_MS in store.ts; assert well within
+    // 5 minutes is the documented MAX_DRIFT_MS in clock.ts; assert well within
     // a generous bound rather than hard-coding the exact constant.
     expect(state.hlcTime).toBeLessThan(Date.now() + 10 * 60_000);
 

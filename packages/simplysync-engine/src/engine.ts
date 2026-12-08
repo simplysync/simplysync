@@ -23,19 +23,21 @@ import { createStore, createClock } from "./engine/store.js";
 import { createEventAdmission } from "./engine/admission.js";
 import { createQueryCache } from "./engine/query-cache.js";
 import { createRelaySync } from "./engine/relay.js";
-import {
-  createLifecycle,
-  createMutations,
-} from "./engine/mutations-lifecycle.js";
+import { createLifecycle } from "./engine/lifecycle.js";
+import { createMutations } from "./engine/mutations.js";
 
 // This file is the public entry point: the `createSync` factory wires the
 // engine's concerns together and assembles the `SyncEngine` instance. The
 // concerns themselves live in ./engine/*:
 //   state.ts             — the shared mutable EngineState + notifiers
-//   store.ts             — local SQLite (schema/meta/rows) + the HLC clock
+//   store.ts + store/*   — local SQLite, one module per concern (ddl, meta,
+//                          rows, owner, outbox, inbox, snapshot, log)
+//   clock.ts             — the hybrid logical clock
 //   query-cache.ts       — the reactive, stable-reference query cache
-//   relay.ts             — push/pull/poll sync against a relay
-//   mutations-lifecycle  — the write path + boot/owner management
+//   relay.ts + relay/*   — sync scheduling, pull, and polling; push, deferred
+//                          replay, and error classification live in relay/
+//   mutations.ts         — the local write path
+//   lifecycle.ts         — boot + owner management, snapshot import/export
 
 /** Builds a compile-only Kysely instance (SQLite dialect, no real driver). */
 function createCompiler<S extends SchemaDefinition>(): Kysely<Database<S>> {
@@ -49,7 +51,7 @@ function createCompiler<S extends SchemaDefinition>(): Kysely<Database<S>> {
   });
 }
 
-// Deletes are tombstones that must replicate (see engine/mutations-lifecycle),
+// Deletes are tombstones that must replicate (see engine/mutations),
 // so soft-deleted rows stay in their table and a SELECT that forgets
 // `isDeleted` silently returns them. It is the most common way to misuse this
 // API and it fails quietly — a deleted row reappears in the UI rather than

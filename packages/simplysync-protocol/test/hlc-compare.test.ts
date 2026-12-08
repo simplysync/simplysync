@@ -3,7 +3,7 @@ import { describe, expect, test } from "bun:test";
 import { compareHlc } from "../src/index.ts";
 
 // compareHlc is the sole last-write-wins tiebreaker for the whole system
-// (packages/simplysync-engine/src/engine/relay.ts). It must return a
+// (packages/simplysync-engine/src/engine/store/rows.ts). It must return a
 // deterministic, locale-independent code-unit order so every relay
 // (SQLite BINARY comparisons) and native port (Swift/Kotlin `<`) picks the
 // exact same winner as this TypeScript implementation. These cases pin

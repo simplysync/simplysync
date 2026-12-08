@@ -19,7 +19,9 @@ build the site and check the directory redirects and community links.
 
 ## How it works
 
-`build.ts` reads each page in `docs/local-first/`, renders it with `marked`
+The builder is four files: `site.ts` (pages, nav, constants), `markdown.ts`
+(highlighting, diagrams, anchors, links, search index), `templates.ts` (page
+HTML), and `build.ts` (the pipeline). `build.ts` reads each page in `docs/local-first/`, renders it with `marked`
 (GFM), adds heading anchors + an on-this-page table of contents, rewrites links
 (inter-doc links → `.html`, cross-repo links → GitHub blob URLs), and wraps the
 result in the shared light/dark theme (`styles.css`). The builder also emits the
@@ -32,5 +34,5 @@ the GitHub idea and voting links in `community.ts`.
 ## Adding a page
 
 1. Add the markdown file to `docs/local-first/`.
-2. Add an entry to the `pages` array in `build.ts` (`src`, `out`, `nav`).
+2. Add an entry to the `pages` array in `site.ts` (`src`, `out`, `nav`).
 3. Rebuild.

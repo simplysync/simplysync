@@ -1,7 +1,5 @@
 import {
   decryptEnvelope,
-  deriveStreamId,
-  encryptPayload,
   SYNC_SCHEMA_VERSION,
   type SyncEnvelope,
 } from "@simplysync/protocol";
@@ -12,15 +10,19 @@ import type {
   SyncFailureKind,
   Transport,
 } from "../engine-types.js";
-import {
-} from "./constants.js";
 import type { QueryCache } from "./query-cache.js";
 import type { EngineState } from "./state.js";
 import type { Store } from "./store.js";
 import type { EventAdmission } from "./admission.js";
+import { createDeferredReplay } from "./relay/deferred.js";
 import {
-  type RuntimeSyncPayload,
-} from "./schema-version.js";
+  type RelayFailure,
+  httpError,
+  malformedResponse,
+  TERMINAL_KINDS,
+  classifyError,
+} from "./relay/errors.js";
+import { createRelayPush } from "./relay/push.js";
 
 export type RelaySync = ReturnType<typeof createRelaySync>;
 
@@ -45,7 +47,7 @@ export function createRelaySync(
       : 60_000;
   // Explicit-only mode (config.autoSync === false). Every automatic trigger —
   // the poll tick here, and a local write, boot, focus/online, promotion to
-  // Leader from mutations-lifecycle — reaches this module through the one
+  // Leader from lifecycle.ts — reaches this module through the one
   // `sync` it publishes, so suppressing that single entry covers all of them;
   // `syncNow` stays the explicit entry `engine.sync()` is bound to.
   const autoSyncEnabled = config.autoSync !== false;
@@ -64,7 +66,6 @@ export function createRelaySync(
   // the reference relay's default page size) resumes from the stored cursor
   // on the next pass.
   const MAX_PULL_PAGES_PER_PASS = 1_000;
-  const DEFERRED_REPLAY_LIMIT = 256;
   // Long-poll. A relay that can hold a pull open says so on every pull
   // response (`x-simplysync-max-wait`, seconds). The periodic pass then asks
   // the FIRST relay to wait, up to this long, for new events, and the next
@@ -131,87 +132,18 @@ export function createRelaySync(
       message: "relay lost its data - re-uploading from this device",
     });
   };
-
-  type RelayFailure = {
-    kind: SyncFailureKind;
-    status?: number;
-    message: string;
-    retryAt?: string;
-  };
-
-  const httpError = async (op: string, response: Response): Promise<Error> => {
-    const { status } = response;
-    const body = status === 429 || status === 413 || status === 403
-      ? await response.json().catch(() => null) as { code?: string; resetsAt?: string; error?: string } | null
-      : null;
-    const message = status === 402 && op === "push"
-      ? "The relay is read-only. Local changes are queued until writes resume."
-      : body?.code === "owner_limit_reached"
-        ? "The relay has no free identity slot. Free a different slot to upload this owner."
-        : `${op} failed: ${status}`;
-    const retryAt = body?.resetsAt;
-    const oversized = body?.code === "push_batch_too_large" || body?.code === "event_too_large" ||
-      body?.error === "Payload too large" || body?.error === "Event is too large" ||
-      body?.error === "Too many events in one push";
-    return Object.assign(new Error(message), {
-      status,
-      retryAt: retryAt && Number.isFinite(Date.parse(retryAt)) ? retryAt : undefined,
-      kind: status === 402 && op === "push"
-        ? "readOnly"
-        : status === 413 && oversized ? "payloadTooLarge" : undefined,
-    });
-  };
-
-  // A 200 whose body is not a pull page. Classified as the relay's fault rather
-  // than falling through to "unreachable", which a UI reads as being offline.
-  const malformedResponse = (op: string): Error => {
-    const err = new Error(`${op} returned a malformed response`) as Error & {
-      kind?: SyncFailureKind;
-    };
-    err.kind = "serverError";
-    return err;
-  };
-
-  // Terminal kinds need user/operator action (re-auth, free quota, fix request),
-  // so the poller backs off rather than hammering. rateLimited also backs off
-  // but is not "terminal" (it self-heals).
-  const TERMINAL_KINDS = new Set<SyncFailureKind>([
-    "authRejected",
-    "quotaExceeded",
-    "payloadTooLarge",
-    "badRequest",
-  ]);
-
-  // Map a thrown sync error to the structured taxonomy. HTTP errors carry a
-  // status; a fetch that rejects has none (network-level), which we read as
-  // offline (when the platform tells us) or otherwise unreachable.
-  const classifyError = (
-    caught: unknown,
-  ): RelayFailure => {
-    const status = (caught as { status?: number } | undefined)?.status;
-    const message = caught instanceof Error ? caught.message : String(caught);
-    const details = caught as Partial<RelayFailure> | undefined;
-    const retryAt = details?.retryAt;
-    if (details?.kind) return { kind: details.kind, status, message, retryAt };
-    // A runtime that ignores the abort reason rejects with a bare AbortError.
-    // Only the request deadline aborts relay calls, so that is a timeout.
-    if ((caught as { name?: string } | undefined)?.name === "AbortError") {
-      return { kind: "timeout", message };
-    }
-    if (typeof status === "number") {
-      let kind: SyncFailureKind = "unknown";
-      if (status === 401 || status === 403) kind = "authRejected";
-      else if (status === 413) kind = "quotaExceeded";
-      else if (status === 429) kind = "rateLimited";
-      else if (status >= 500) kind = "serverError";
-      else if (status >= 400) kind = "badRequest";
-      return { kind, status, message, retryAt };
-    }
-    const offline =
-      typeof navigator !== "undefined" &&
-      (navigator as { onLine?: boolean }).onLine === false;
-    return { kind: offline ? "offline" : "unreachable", message };
-  };
+  // The steps of a pass live in ./relay/*; this file owns when passes run.
+  const { sealPendingOutbox, pushOutbox, drainPurgeQueue } = createRelayPush(
+    state,
+    store,
+    fetchImpl,
+  );
+  const { replayDeferredAtBoot, replayDueDeferred } = createDeferredReplay(
+    state,
+    store,
+    admission,
+    queryCache,
+  );
 
   // The base URL is also the per-relay `_sync_meta` key, so two spellings of
   // one relay would be two relays: a trailing slash split the cursor and made
@@ -223,240 +155,6 @@ export function createRelaySync(
         .replace(/^wss:\/\//u, "https://")
         .replace(/^ws:\/\//u, "http://")
         .replace(/\/+$/u, ""),
-    );
-
-  // Encrypt every outbox row still holding the durable, plaintext-pending
-  // marker written atomically by the write path (see store.ts
-  // `insertPendingOutboxEvent`) — identified by `envelope_json = ''` — and
-  // fill in its real envelope. Run at the start of every `sync()` (so it also
-  // covers boot: a crash between a write and its seal is repaired by the very
-  // first sync call) and BEFORE any push, so a relay only ever sees sealed
-  // envelopes. Idempotent: the `and envelope_json = ''` in the update means a
-  // row already sealed by a previous call (or a concurrent one) is simply
-  // skipped, never re-encrypted. One bad row (e.g. a corrupt payload_json)
-  // surfaces via state.setError and is skipped rather than blocking the rest.
-  const sealPendingOutbox = async (): Promise<void> => {
-    const { identity, driver } = state;
-    if (!identity || !driver) return;
-    for (const row of store.listUnsealedOutbox()) {
-      try {
-        const payload = JSON.parse(row.payloadJson) as RuntimeSyncPayload;
-        const envelope = await encryptPayload(
-          identity,
-          { eventId: row.eventId, deviceId: state.deviceId },
-          payload,
-        );
-        // The owner changed during the await (re-key keeps rows, so the new
-        // owner's backfill reuses these event ids). An envelope sealed for the
-        // old owner must never fill one of its rows.
-        if (state.identity !== identity) return;
-        store.sealOutboxEvent(row.eventId, JSON.stringify(envelope));
-      } catch (caught) {
-        state.setError({
-          type: "SealError",
-          message: caught instanceof Error ? caught.message : String(caught),
-        });
-      }
-    }
-  };
-
-  const pushOutbox = async (baseUrl: string): Promise<number> => {
-    const { identity, driver } = state;
-    if (!identity || !driver) return 0;
-    const maxBytes = 4 * 1024 * 1024;
-    const prefix = `{"ownerId":${JSON.stringify(identity.ownerId)},"events":[`;
-    const suffix = "]}";
-    const utf8 = new TextEncoder();
-    let bytes = utf8.encode(prefix + suffix).length;
-    const events: Array<ReturnType<typeof store.claimPushBatch>[number]> = [];
-    for (const event of store.claimPushBatch(baseUrl)) {
-      const size = utf8.encode(event.envelopeJson).length;
-      const nextBytes = bytes + size + (events.length === 0 ? 0 : 1);
-      if (nextBytes > maxBytes) {
-        if (events.length > 0) break;
-        throw Object.assign(new Error(
-          `Event ${event.eventId} exceeds the 4 MiB relay push limit. Reduce the size of the local record before syncing.`,
-        ), { kind: "payloadTooLarge" });
-      }
-      events.push(event);
-      bytes = nextBytes;
-    }
-    if (events.length === 0) return 0;
-    while (true) {
-      const response = await fetchImpl(`${baseUrl}/v1/events`, {
-        method: "POST",
-        headers: {
-          Authorization: `Bearer ${identity.relayAuth}`,
-          "Content-Type": "application/json",
-        },
-        body: prefix + events.map((event) => event.envelopeJson).join(",") + suffix,
-      });
-      if (state.identity !== identity) return 0;
-      if (response.ok) break;
-      const error = await httpError("push", response);
-      if (classifyError(error).kind !== "payloadTooLarge") throw error;
-      if (events.length === 1) {
-        throw Object.assign(new Error(
-          `Event ${events[0]!.eventId} exceeds the relay's event size limit. This event is still queued locally.`,
-        ), { kind: "payloadTooLarge", status: 413 });
-      }
-      // A relay with a lower configured request cap, or an individually
-      // oversized event, rejected the entire batch. Confirm a smaller prefix.
-      events.length = Math.floor(events.length / 2);
-    }
-    // The owner changed while this request was in flight (restore/reset wiped
-    // the outbox). Recording delivery now would write the OLD owner's push
-    // cursor into the NEW owner's metadata, which skips its first backfill.
-    if (state.identity !== identity) return 0;
-    store.markBatchDelivered(
-      events.map((e) => e.eventId),
-      baseUrl,
-      new Date().toISOString(),
-    );
-    return events.length;
-  };
-
-  // Matches the relays' MAX_STREAMS_PER_COMPACT bound (wire limit, like
-  // MAX_EVENTS_PER_PUSH for push).
-  const COMPACT_STREAMS_BATCH = 1000;
-
-  // Ask one relay to drop every event of the given (already locally-purged)
-  // streams. Idempotent on the relay; ok=false means "retry next sync".
-  const postCompactStreams = async (
-    base: string,
-    streamIds: readonly string[],
-  ): Promise<boolean> => {
-    const { identity } = state;
-    if (!identity) return false;
-    const response = await fetchImpl(`${base}/v1/streams/compact`, {
-      method: "POST",
-      headers: {
-        Authorization: `Bearer ${identity.relayAuth}`,
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify({ ownerId: identity.ownerId, streamIds }),
-    });
-    return response.ok;
-  };
-
-  // Drain the durable stream-purge queue (_sync_purge, written atomically by
-  // the store's hard deletes): derive each purged row's streamId — possible
-  // only because the queue kept the (table, rowId) plaintext; the row itself
-  // is gone — and tell every configured relay to drop that stream. A relay
-  // base is recorded per-row as it acks; the row leaves the queue once every
-  // currently-configured relay has acked, so relays added mid-drain (or a
-  // relay that was down) are retried on later syncs. Failures never throw:
-  // purging is space reclamation, not sync correctness.
-  const drainPurgeQueue = async (bases: string[], readOnlyRelays: Set<string>): Promise<void> => {
-    const { identity, driver } = state;
-    if (!identity || !driver) return;
-    const entries = store.listPurgeQueue();
-    if (entries.length === 0) return;
-    // No relay to notify, or an identity without a streamKey can't name
-    // streams (its events were pushed untagged and are unreachable by
-    // stream-compaction anyway) — the queue has nothing actionable.
-    if (bases.length === 0 || !identity.streamKey) {
-      for (const e of entries) store.dropPurgeEntry(e.table, e.rowId);
-      return;
-    }
-    const streamKey = identity.streamKey;
-    const withIds = await Promise.all(
-      entries.map(async (e) => ({
-        ...e,
-        streamId: await deriveStreamId(streamKey, e.table, e.rowId),
-      })),
-    );
-    for (const base of bases) {
-      if (readOnlyRelays.has(base)) continue;
-      const pending = withIds.filter((e) => !e.ackedBases.includes(base));
-      for (let i = 0; i < pending.length; i += COMPACT_STREAMS_BATCH) {
-        const batch = pending.slice(i, i + COMPACT_STREAMS_BATCH);
-        let ok = false;
-        try {
-          ok = await postCompactStreams(
-            base,
-            batch.map((e) => e.streamId),
-          );
-        } catch {
-          ok = false; // network-level failure — retry on a later sync
-        }
-        if (!ok) {
-          store.appendSyncLog({
-            relay: base,
-            phase: "purge",
-            result: "fail",
-            message: `stream compaction not acked (${batch.length} streams)`,
-          });
-          break; // don't hammer a failing relay with the remaining batches
-        }
-        for (const e of batch) {
-          store.ackPurgeBase(e.table, e.rowId, base);
-          e.ackedBases.push(base);
-        }
-      }
-    }
-    for (const e of withIds) {
-      if (bases.every((b) => e.ackedBases.includes(b))) {
-        store.dropPurgeEntry(e.table, e.rowId);
-      }
-    }
-  };
-
-  type DeferredRow = { eventId: string; payloadJson: string };
-
-  // Apply one bounded page. Opaque schema/table rows stay marked with a NULL
-  // retry time and are considered only by the once-per-boot cursor scan.
-  // Future-clock rows carry their earliest admissible wall time and are the
-  // only rows selected by normal sync passes.
-  const replayDeferredRows = (staged: readonly DeferredRow[]): Set<string> => {
-    const changed = new Set<string>();
-    const { driver } = state;
-    if (!driver || staged.length === 0) return changed;
-    driver.transaction(() => {
-      for (const row of staged) {
-        let rawPayload: unknown;
-        try {
-          rawPayload = JSON.parse(row.payloadJson) as unknown;
-        } catch {
-          store.dropDeferredEvent(row.eventId);
-          continue;
-        }
-        const outcome = admission.admit(row.eventId, rawPayload, row.payloadJson);
-        if (outcome.kind === "applied") changed.add(outcome.table);
-      }
-    });
-    if (changed.size > 0) queryCache.refreshQueries(changed);
-    return changed;
-  };
-
-  // Sweep every opaque row once per boot, paged so a large backlog never does
-  // launch-long work in one transaction. A row this schema can now interpret
-  // applies and leaves the queue; the rest stay opaque until a future upgrade.
-  // ponytail: rescans permanently-opaque rows on every boot; bring back a
-  // durable per-schema cursor if a large opaque backlog ever shows up in boot
-  // profiles.
-  const replayOpaqueBacklog = (): Set<string> => {
-    const changed = new Set<string>();
-    let cursor: string | null = null;
-    while (true) {
-      const page = store.listOpaqueDeferredEvents(cursor, DEFERRED_REPLAY_LIMIT);
-      if (page.length === 0) break;
-      for (const table of replayDeferredRows(page)) changed.add(table);
-      if (page.length < DEFERRED_REPLAY_LIMIT) break;
-      cursor = page[page.length - 1]!.eventId;
-    }
-    return changed;
-  };
-
-  const replayDeferredAtBoot = async (): Promise<Set<string>> => {
-    const changed = replayOpaqueBacklog();
-    for (const table of replayDueDeferred()) changed.add(table);
-    return changed;
-  };
-
-  const replayDueDeferred = (): Set<string> =>
-    replayDeferredRows(
-      store.listDueDeferredEvents(Date.now(), DEFERRED_REPLAY_LIMIT),
     );
 
   interface PullResult {
@@ -714,7 +412,7 @@ export function createRelaySync(
       state.setSyncState({ type: "SyncStateIsSyncing" });
     }
     try {
-      // Seal any durable, plaintext-pending outbox rows (see store.ts
+      // Seal any durable, plaintext-pending outbox rows (see store/outbox.ts
       // insertPendingOutboxEvent) before anything else — regardless of
       // whether a relay is configured yet, so a write's event never sits
       // unencrypted at rest indefinitely just because no relay has been

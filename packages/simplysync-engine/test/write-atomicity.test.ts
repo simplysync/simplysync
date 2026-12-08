@@ -24,7 +24,7 @@ import { memoryDriver, memoryStorage, settle } from "./support";
 // `driver.transaction(...)` as the row write, holding the PLAINTEXT payload
 // (`payload_json`) with an empty `envelope_json` placeholder (`''` = "not yet
 // sealed"). Encryption is deferred to an async "seal" step
-// (`sealPendingOutbox` in relay.ts) that runs at the start of every `sync()` —
+// (`sealPendingOutbox` in relay/push.ts) that runs at the start of every `sync()` —
 // covering boot, since a crash between a write and its seal is repaired by
 // the very first sync call after restart. A relay only ever receives sealed
 // rows (`envelope_json != ''`). This keeps `insert`/`update`/`upsert`/`batch`

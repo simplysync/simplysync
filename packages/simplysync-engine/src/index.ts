@@ -1,12 +1,14 @@
 export * from "./type.js";
 export * from "./order.js";
-export * from "./counter.js";
-export * from "./search.js";
 export * from "./json.js";
-export * from "./presence.js";
 export * from "./engine/ids.js";
 export * from "./engine-types.js";
 export * from "./engine.js";
+
+// Optional helpers: built on the public API above, not used by the engine.
+export * from "./helpers/counter.js";
+export * from "./helpers/search.js";
+export * from "./helpers/presence.js";
 
 // Kysely surface used by query call sites (kysely.sql, kysely.NotNull,
 // kysely.jsonObjectFrom, …).

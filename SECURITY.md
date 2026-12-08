@@ -67,8 +67,10 @@ code path that decrypts, inspects, or transforms `ciphertext`.
 [`apps/relay-go/handlers.go`](apps/relay-go/handlers.go) — `SyncEnvelope`
 is documented as *"the opaque, end-to-end-encrypted event the relay stores"*;
 the encrypt/decrypt happens client-side in
-[`packages/simplysync-engine/src/engine/relay.ts`](packages/simplysync-engine/src/engine/relay.ts)
-(`encryptPayload` / `decryptEnvelope`, imported from `@simplysync/protocol`). The
+[`relay/push.ts`](packages/simplysync-engine/src/engine/relay/push.ts)
+(`encryptPayload`) and
+[`relay.ts`](packages/simplysync-engine/src/engine/relay.ts)
+(`decryptEnvelope`), both imported from `@simplysync/protocol`. The
 exact call binds the envelope header as AES-GCM **additional authenticated
 data** — see `encryptPayload` in
 [`packages/simplysync-protocol/src/index.ts`](packages/simplysync-protocol/src/index.ts).
