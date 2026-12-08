@@ -1009,3 +1009,20 @@ button.pg-danger {
     transition-duration: 1ms !important;
   }
 }
+
+.pg-local-save {
+  display: grid;
+  gap: 6px;
+  margin-top: 12px;
+  font-size: 12px;
+}
+
+.pg-local-save p {
+  margin: 0;
+}
+
+.pg-local-save-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}

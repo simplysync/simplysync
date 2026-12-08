@@ -63,7 +63,9 @@ func routeHandler(cfg Config, st *store) http.Handler {
 		case r.Method == http.MethodPost && path == "/v1/streams/compact":
 			handleCompactStreams(cfg, st, w, r)
 		case r.Method == http.MethodPost && path == "/v1/owner/close":
-			handleCloseOwner(st, w, r)
+			handleCloseOwner(st, w, r, false)
+		case r.Method == http.MethodPost && path == "/v1/owner/retire":
+			handleCloseOwner(st, w, r, true)
 		case r.Method == http.MethodGet && path == "/v1/events":
 			handlePull(cfg, st, w, r)
 		case r.Method == http.MethodGet && path == "/v1/usage":
@@ -123,6 +125,8 @@ func writeAuthDenied(w http.ResponseWriter, auth authResult) {
 // pushRejectionStatus is the same mapping for the push path's refusals.
 func pushRejectionStatus(rejected pushRejection) (int, string) {
 	switch rejected {
+	case pushOwnerClosed:
+		return http.StatusGone, "Owner closed"
 	case pushEventTooLarge:
 		return http.StatusRequestEntityTooLarge, "Event is too large"
 	case pushOwnerQuotaExceeded:
@@ -277,7 +281,7 @@ func handleCompactStreams(cfg Config, st *store, w http.ResponseWriter, r *http.
 // moving their data to a new phrase. Anyone with the token can call it,
 // including whoever leaked it — that costs a re-key, never data, because every
 // device keeps the full dataset locally. Idempotent: closing again returns 200.
-func handleCloseOwner(st *store, w http.ResponseWriter, r *http.Request) {
+func handleCloseOwner(st *store, w http.ResponseWriter, r *http.Request, guarded bool) {
 	relayAuth := bearerToken(r)
 	if relayAuth == "" {
 		writeJSON(w, http.StatusUnauthorized, errBody("Missing bearer token"))
@@ -285,7 +289,8 @@ func handleCloseOwner(st *store, w http.ResponseWriter, r *http.Request) {
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, 1<<10)
 	var body struct {
-		OwnerID string `json:"ownerId"`
+		OwnerID             string `json:"ownerId"`
+		AttachmentsMigrated bool   `json:"attachmentsMigrated"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body.OwnerID == "" {
 		writeJSON(w, http.StatusBadRequest, errBody("Invalid close body"))
@@ -293,12 +298,22 @@ func handleCloseOwner(st *store, w http.ResponseWriter, r *http.Request) {
 	}
 
 	auth := st.ensureOwnerAuth(body.OwnerID, relayAuth, false, "")
+	if guarded && auth.denial == authUnknownOwner {
+		writeJSON(w, http.StatusNotFound, map[string]any{"error": "Unknown owner", "code": "owner_not_found"})
+		return
+	}
 	if !auth.ok && auth.denial != authOwnerClosed {
 		writeAuthDenied(w, auth)
 		return
 	}
 
-	deletedEvents, deletedBlobs, err := st.closeOwner(body.OwnerID)
+	deletedEvents, deletedBlobs, err := st.closeOwner(body.OwnerID, !guarded || body.AttachmentsMigrated)
+	if errors.Is(err, errAttachmentsRequireMigration) {
+		writeJSON(w, http.StatusConflict, map[string]any{
+			"error": "Owner has attachments to migrate", "code": "attachments_require_migration",
+		})
+		return
+	}
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, errBody("Failed to close owner"))
 		return
@@ -492,6 +507,10 @@ func handleBlobPut(cfg Config, st *store, w http.ResponseWriter, r *http.Request
 	// there's no cheap, still-correct pre-lock guard worth keeping here.
 	stored, err := st.putBlob(cfg, ownerID, hash, bytes)
 	if err != nil {
+		if errors.Is(err, errOwnerClosed) {
+			writeJSON(w, http.StatusGone, errBody("Owner closed"))
+			return
+		}
 		if errors.Is(err, errBlobQuotaExceeded) {
 			writeJSON(w, http.StatusRequestEntityTooLarge, errBody("Owner quota exceeded"))
 			return

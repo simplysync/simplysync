@@ -427,6 +427,17 @@ Body: { "ownerId": string, "events": SyncEnvelope[] }
   the whole request before committing its D1 batch, so a limit error commits no
   events and adds no usage charge.
 
+The engines send up to 500 envelopes and 4 MiB of UTF-8 JSON per HTTP push.
+They drain additional batches in the same sync pass. For a relay that reports a
+lower input-size limit, they retry smaller prefixes. An event that cannot fit
+on its own stays queued and reports `payloadTooLarge` with its local event ID.
+Storage quota responses still report `quotaExceeded`.
+
+A relay in a paid recovery window can return `402` on push. The engines keep
+unsent edits and still pull and apply remote events. The relay reports
+`readOnly` in its per-relay failure status. When a rate-limit response supplies
+a reset time, `getRelayStatuses()` exposes it as `lastFailure.retryAt`.
+
 ### `GET /v1/events` — pull
 
 ```
@@ -482,23 +493,29 @@ Body: { "ownerId": string, "streamIds": string[] }
   relay). The Swift and Kotlin engines never call this endpoint. Tombstones
   stay on the relay by design; see Known limitations below.
 
-### `POST /v1/owner/close` — retire a leaked recovery phrase
+### `POST /v1/owner/retire` — retire an owner after re-keying
 
 ```
 Authorization: Bearer <relayAuth>
-Body: { "ownerId": string }
+Body: { "ownerId": string, "attachmentsMigrated"?: true }
 → 200 { "closed": true, "deletedEvents": number, "deletedBlobs": number }
+→ 404 { "code": "owner_not_found", ... }
+→ 409 { "code": "attachments_require_migration", ... }
 ```
 
-- Deletes every event and blob the relay holds for the owner and marks the
+- When the old owner has encrypted attachments, the relay refuses retirement
+  until the app explicitly acknowledges that it migrated and verified those
+  attachments under the new owner. Older self-hosted relays can return a
+  generic `404` for the endpoint. That response leaves retirement pending.
+- On success, deletes every event and blob the relay holds and marks the
   owner closed. From then on every request with the valid token gets `410`,
   push included, so the old token can never recreate the owner. A wrong token
   still gets `401`, so a closed owner looks like a live one to anyone else.
 - Idempotent: closing a closed owner returns `200` with zero counts. Unknown
   owner → `404`, and close never creates one.
 - It cannot un-leak anything. Whoever holds the phrase may already have pulled
-  and decrypted the log. Close is the last step of a re-key, which the
-  All three engines run as one call, `engine.rekeyAppOwner()` — see
+  and decrypted the log. Retirement is the last step of a re-key, which
+  all three engines run as one call, `engine.rekeyAppOwner()` — see
   […my recovery phrase leaks?](#my-recovery-phrase-leaks).
 - Anyone holding the token can call it, the attacker included. That costs the
   user a re-key, never data.
@@ -507,8 +524,10 @@ Body: { "ownerId": string }
   wiped relay, and restoring a closed owner reports the phrase as retired
   (`EngineError.ownerClosed` in Swift, `EngineException` with `status` 410 in
   Kotlin) instead of "no backup". Apps should
-  prompt for the new phrase. Some relays predate this endpoint and
-  answer `404`, which looks like an unknown owner.
+  prompt for the new phrase.
+- Self-hosted relays still serve the legacy `POST /v1/owner/close` endpoint for
+  callers that explicitly want to delete all stored ciphertext, including
+  attachments. Normal engine re-keying uses the guarded endpoint.
 
 ### `PUT` / `GET` / `HEAD /v1/blobs/:hash` — blob chunks
 
@@ -802,15 +821,25 @@ holds only sealed envelopes, so there the reset leaves a durable marker and
 the next backfill seals those events under whichever owner it runs as.)
 
 Then, unless `{ closeOldOwner: false }`, it closes the old owner
-(`POST /v1/owner/close`) on each relay that has accepted the new owner's copy —
+(`POST /v1/owner/retire`) on each relay that has accepted the new owner's copy —
 its backfill ran and nothing is left to send it. A relay that is unreachable or
 still uploading is reported `pending` and keeps the old owner's data. The old
 credential stays in secure storage (`<name>:retiringOwner`) until every
-configured relay answers `closed` (a `410` counts) or `notFound`; the app
+configured relay confirms `closed` or returns the explicit `owner_not_found` code. The app
 retries with `engine.closePreviousAppOwner()`, and boot retries on its own when
 transports are configured and `autoSync` is on (Swift has no `autoSync`
 switch, so whenever transports are configured). A pending close never blocks
 the local switch, and nothing is deleted on a relay that lacks the new copy.
+If a Cloud relay is at its identity limit, free a different identity slot
+before trying to sync the replacement. The engine retains the old data until
+the replacement has synced.
+
+If the old owner has attachments, migrate the encrypted chunks and update
+the manifests under the new owner using your app’s attachment workflow. Verify
+that the new owner can restore the files, then retry with
+`closePreviousAppOwner({ attachmentsMigrated: true })` in TypeScript or
+`closePreviousAppOwner(attachmentsMigrated: true)` in Swift
+(`closePreviousAppOwner(attachmentsMigrated = true)` in Kotlin).
 
 **Other devices** still hold the old phrase. Once the old owner is closed they
 get the terminal `410` error; restore the new phrase there with
@@ -830,7 +859,7 @@ writes are ordered so that every stopping point boots into a consistent state:
 | Delivery state reset (rows kept) | Old owner. Every relay is re-seeded under it, which the relays dedupe by event id. The re-key did not happen; the new phrase was never shown. |
 | New credential saved | New owner on an already-reset database: the backfill re-seeds the new owner, then the pending close runs per relay. |
 | Re-seed or close partly done | The same: re-seed continues, close retries until every relay has answered. |
-| All closed, credential not yet forgotten | The close is repeated (idempotent, `200` with zero counts or `410`) and the credential removed. |
+| All closed, credential not yet forgotten | The retirement is repeated (idempotent, `200` with zero counts) and the credential removed. |
 
 While the two writes are apart the engine has no identity, so no sync pass can
 seal, push, or record delivery; the reset runs again in the same turn as the

@@ -1,0 +1,38 @@
+{
+  "name": "owner-rekey-and-retire",
+  "devices": {
+    "A": { "platform": "$P1" },
+    "Old": { "platform": "$P2" },
+    "Fresh": {
+      "platform": "$P2",
+      "mnemonic": "legal winner thank year wave sausage worth useful legal winner thank yellow"
+    }
+  },
+  "relays": [{ "id": "relay" }],
+  "steps": [
+    { "do": "owner", "device": "A", "capture": "oldOwner" },
+    { "do": "mutate", "device": "A", "table": "todo", "rowId": "recover",
+      "values": { "title": "Recover this todo", "done": 0 } },
+    { "do": "sync", "device": "A", "relay": "relay" },
+    { "do": "rekey", "device": "A", "capture": "rekey" },
+    { "assert": "equals", "actual": "$rekey.previousOwnerId", "expected": "$oldOwner.id" },
+    { "assert": "notEquals", "actual": "$rekey.owner.id", "expected": "$oldOwner.id" },
+    { "do": "retirePreviousOwner", "device": "A", "relay": "relay", "capture": "retire" },
+    { "assert": "equals", "actual": "$retire.outcomes.length", "expected": 1 },
+    { "assert": "equals", "actual": "$retire.outcomes.0.outcome", "expected": "closed" },
+    { "do": "restoreOwner", "device": "Fresh", "relay": "relay",
+      "recoveryKey": "$rekey.owner.recoveryKey", "capture": "recovered" },
+    { "assert": "equals", "actual": "$recovered.id", "expected": "$rekey.owner.id" },
+    { "assert": "row", "device": "Fresh", "table": "todo", "rowId": "recover",
+      "expect": { "title": "Recover this todo", "done": 0 } },
+    { "do": "syncExpectError", "device": "Old", "relay": "relay", "capture": "oldRead" },
+    { "assert": "equals", "actual": "$oldRead.status", "expected": 410 },
+    { "do": "mutate", "device": "Old", "table": "todo", "rowId": "retired-write",
+      "values": { "title": "Must stay local", "done": 0 } },
+    { "do": "syncExpectError", "device": "Old", "relay": "relay", "capture": "oldWrite" },
+    { "assert": "equals", "actual": "$oldWrite.status", "expected": 410 },
+    { "assert": "outboxCount", "device": "Old", "expect": 1 },
+    { "do": "retirePreviousOwner", "device": "A", "relay": "relay", "capture": "finished" },
+    { "assert": "equals", "actual": "$finished.outcomes.length", "expected": 0 }
+  ]
+}

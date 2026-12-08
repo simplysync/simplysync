@@ -39,6 +39,10 @@ function ownerRelay(host: string) {
   const owners = new Map<string, Owner>();
   const closeCalls: string[] = [];
   let offline = false;
+  let readOnly = false;
+  let guardedRetirement = true;
+  let hasAttachments = false;
+  const pushSizes: number[] = [];
   // When set, the next push lands but its response waits on it.
   let pushHold: { reached: () => void; released: Promise<void> } | null = null;
   const handle = async (url: URL, init?: RequestInit): Promise<Response> => {
@@ -49,9 +53,13 @@ function ownerRelay(host: string) {
     const ownerId = String(body.ownerId ?? url.searchParams.get("ownerId") ?? "");
     let owner = owners.get(ownerId);
     if (owner && owner.token !== token) return json({ error: "Unauthorized" }, 401);
-    if (url.pathname === "/v1/owner/close") {
+    if (url.pathname === "/v1/owner/retire") {
+      if (!guardedRetirement) return json({ error: "Not found" }, 404);
+      if (hasAttachments && body.attachmentsMigrated !== true) {
+        return json({ code: "attachments_require_migration" }, 409);
+      }
       closeCalls.push(ownerId);
-      if (!owner) return json({ error: "Unknown owner" }, 404);
+      if (!owner) return json({ code: "owner_not_found", error: "Unknown owner" }, 404);
       const deletedEvents = owner.events.length;
       owner.events = [];
       owner.closed = true;
@@ -60,7 +68,12 @@ function ownerRelay(host: string) {
     if (owner?.closed) return json({ error: "Owner closed" }, 410);
     if (url.pathname !== "/v1/events") return json({ error: "Not found" }, 404);
     if (init?.method === "POST") {
+      if (readOnly) return json({ code: "relay_read_only" }, 402);
       const events = body.events as SyncEnvelope[];
+      if (events.length > 500 || new TextEncoder().encode(String(init.body)).length > 4 * 1024 * 1024) {
+        return json({ code: "push_batch_too_large" }, 413);
+      }
+      pushSizes.push(events.length);
       if (events.some((e) => e.ownerId !== ownerId)) {
         return json({ error: "Event owner mismatch" }, 400);
       }
@@ -89,7 +102,11 @@ function ownerRelay(host: string) {
     host,
     owners,
     closeCalls,
+    pushSizes,
     handle,
+    setReadOnly: (value: boolean) => { readOnly = value; },
+    requireAttachmentMigration: () => { hasAttachments = true; },
+    supportRetirement: (value: boolean) => { guardedRetirement = value; },
     setOffline: (value: boolean) => {
       offline = value;
     },
@@ -119,7 +136,9 @@ const network = (...relays: Relay[]): typeof fetch =>
 
 function device(
   relays: Relay[],
-  options: { db?: Database; storage?: SecureStorage; phrase?: string } = {},
+  options: {
+    db?: Database; storage?: SecureStorage; phrase?: string; autoSync?: boolean; maxEventBytes?: number;
+  } = {},
 ) {
   const db = options.db ?? new Database(":memory:");
   const storage =
@@ -133,6 +152,8 @@ function device(
     name: NAME,
     transports: relays.map((r) => ({ url: r.url })),
     syncIntervalMs: 3_600_000,
+    autoSync: options.autoSync,
+    maxEventBytes: options.maxEventBytes,
   });
   return { engine, db, storage };
 }
@@ -577,5 +598,99 @@ describe("rekeyAppOwner crash points", () => {
     await until(async () => (await inner.getItem(RETIRING)) === null);
     expect(relay.closeCalls).toEqual([oldId, oldId]);
     reboot.engine.close();
+  });
+});
+
+describe("managed relay compatibility", () => {
+  for (const count of [501, 1_005]) {
+    test(`drains ${count} small events in 500-event pushes`, async () => {
+      const relay = ownerRelay("relay.test");
+      const { engine } = device([relay], { autoSync: false });
+      try {
+        await engine.ready;
+        for (let i = 0; i < count; i++) {
+          expect(engine.insert("note", { body: String(i) }).ok).toBe(true);
+        }
+        await engine.sync();
+        const expected = count === 501 ? [500, 1] : [500, 500, 5];
+        expect(relay.pushSizes).toEqual(expected);
+        expect(engine.getPendingOutboxCount()).toBe(0);
+      } finally {
+        engine.close();
+      }
+    }, 20_000);
+  }
+
+  test("splits by JSON bytes and keeps a single oversized event queued", async () => {
+    const relay = ownerRelay("relay.test");
+    const { engine } = device([relay], { autoSync: false, maxEventBytes: 8 * 1024 * 1024 });
+    try {
+      await engine.ready;
+      const body = "é".repeat(90 * 1024);
+      for (let i = 0; i < 20; i++) expect(engine.insert("note", { body }).ok).toBe(true);
+      const large = engine.insert("note", { body: "x".repeat(4 * 1024 * 1024) });
+      expect(large.ok).toBe(true);
+      await engine.sync();
+      expect(relay.pushSizes.length).toBeGreaterThan(1);
+      expect(relay.pushSizes.reduce((sum, size) => sum + size, 0)).toBe(20);
+      expect(engine.getPendingOutboxCount()).toBe(1);
+      const state = engine.getSyncState();
+      expect(state).toMatchObject({ type: "SyncStateIsNotSynced", kind: "payloadTooLarge" });
+      if (large.ok && state.type === "SyncStateIsNotSynced") {
+        const local = (await allNotes(engine)).find((note) => note.id === large.value.id);
+        expect(local).toBeDefined();
+        expect(state.error).toContain(local!.updatedAt);
+      }
+    } finally {
+      engine.close();
+    }
+  }, 20_000);
+
+  test("pulls remote changes during read-only recovery and later sends the queued edit", async () => {
+    const relay = ownerRelay("relay.test");
+    const writer = device([relay], { autoSync: false });
+    await writer.engine.ready;
+    const owner = (await writer.engine.appOwner)!;
+    const reader = device([relay], { autoSync: false, phrase: owner.recoveryKey });
+    try {
+      await reader.engine.ready;
+      expect(writer.engine.insert("note", { body: "remote before expiry" }).ok).toBe(true);
+      await writer.engine.sync();
+      expect(reader.engine.insert("note", { body: "local during recovery" }).ok).toBe(true);
+      relay.setReadOnly(true);
+      await reader.engine.sync();
+      expect((await allNotes(reader.engine)).map((note) => note.body).sort()).toEqual([
+        "local during recovery", "remote before expiry",
+      ]);
+      expect(reader.engine.getPendingOutboxCount()).toBe(1);
+      expect(reader.engine.getSyncState()).toMatchObject({
+        type: "SyncStateIsNotSynced", kind: "readOnly", status: 402, terminal: false,
+      });
+      relay.setReadOnly(false);
+      await reader.engine.sync();
+      expect(reader.engine.getPendingOutboxCount()).toBe(0);
+    } finally {
+      reader.engine.close();
+      writer.engine.close();
+    }
+  });
+
+  test("retains the retiring key through a plain 404 and an attachment refusal", async () => {
+    const relay = ownerRelay("relay.test");
+    const { engine, storage } = await seeded([relay]);
+    try {
+      const owner = (await engine.appOwner)!;
+      relay.supportRetirement(false);
+      expect((await engine.rekeyAppOwner()).closed[0]?.outcome).toBe("failed");
+      expect(await storage.getItem(RETIRING)).toBe(owner.recoveryKey);
+      relay.supportRetirement(true);
+      relay.requireAttachmentMigration();
+      expect((await engine.closePreviousAppOwner())[0]?.outcome).toBe("failed");
+      expect(await storage.getItem(RETIRING)).toBe(owner.recoveryKey);
+      expect((await engine.closePreviousAppOwner({ attachmentsMigrated: true }))[0]?.outcome).toBe("closed");
+      expect(await storage.getItem(RETIRING)).toBeNull();
+    } finally {
+      engine.close();
+    }
   });
 });

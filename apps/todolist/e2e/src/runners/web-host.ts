@@ -116,7 +116,8 @@ async function syncExpectError(device: Device, relayUrl: string) {
   const state = device.engine.getSyncState();
   device.engine.setTransports([]);
   return state.type === "SyncStateIsNotSynced"
-    ? { threw: true, kind: state.kind ?? "unknown" }
+    ? { threw: true, kind: state.kind ?? "unknown", status: state.status,
+        message: state.error, retryAt: state.retryAt }
     : { threw: false };
 }
 
@@ -184,6 +185,27 @@ async function handle(command: Record<string, unknown>): Promise<unknown> {
       const owner = await device.engine.appOwner;
       if (!owner) throw new Error("web owner is not ready");
       return { id: owner.id, recoveryKey: owner.recoveryKey };
+    }
+    case "rekey": {
+      await waitForOutboxSeal(device);
+      const result = await device.engine.rekeyAppOwner();
+      return {
+        owner: { id: result.owner.id, recoveryKey: result.owner.recoveryKey },
+        previousOwnerId: result.previousOwnerId,
+      };
+    }
+    case "retirePreviousOwner": {
+      device.engine.setTransports([{ url: normalizeRelay(String(command.relayUrl)) }]);
+      try {
+        await device.engine.sync();
+        await settle(device.engine);
+        const outcomes = await device.engine.closePreviousAppOwner({
+          attachmentsMigrated: command.attachmentsMigrated === true,
+        });
+        return { outcomes };
+      } finally {
+        device.engine.setTransports([]);
+      }
     }
     case "restoreOwner": {
       const relayUrl = normalizeRelay(String(command.relayUrl));

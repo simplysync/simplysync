@@ -12,19 +12,26 @@ import {
 
 export type WriterLockMode = "required" | "disabled";
 
+export type BrowserPersistenceState =
+  | { readonly status: "saving" | "saved"; readonly name: string }
+  | { readonly status: "failed"; readonly name: string; readonly error: unknown };
+
 export interface SqlJsDriverOptions {
   readonly store: SnapshotStore;
   readonly locateFile?: (file: string) => string;
   readonly debounceMs?: number;
   /**
-   * Ceiling on how long a write can sit only in memory. The debounce coalesces
+   * Ceiling on how long to wait before scheduling a save. The debounce coalesces
    * bursts, but a continuous write stream (a streaming AI reply, a bulk import,
    * a multi-page pull) shorter than `debounceMs` between writes would otherwise
    * starve the persist indefinitely. Once the oldest un-persisted write is this
-   * old, a snapshot is forced even while writes continue. Default 2000ms.
+   * old, a save is scheduled even while writes continue. Default 2000ms.
+   * Persistence completes asynchronously after scheduling.
    */
   readonly maxWaitMs?: number;
   readonly onPersistError?: (error: unknown) => void;
+  /** Reports in-memory changes, completed saves, and failures from any flush path. */
+  readonly onPersistenceStateChange?: (state: BrowserPersistenceState) => void;
   /**
    * Whole-database snapshots require one writer. Browser consumers should keep
    * the default ("required"); tests and non-browser tooling may opt out.
@@ -39,16 +46,22 @@ export interface SqlJsDriverOptions {
 interface OpenDb {
   readonly db: Database;
   readonly store: SnapshotStore;
-  readonly onPersistError?: (error: unknown) => void;
+  readonly onPersistError?: SqlJsDriverOptions["onPersistError"];
+  readonly onPersistenceStateChange?: SqlJsDriverOptions["onPersistenceStateChange"];
   readonly releaseWriterLock?: () => Promise<void>;
+  revision: number;
+  savedRevision: number;
+  closing: boolean;
+  inTransaction: boolean;
+  transactionDirty: boolean;
+  timer?: ReturnType<typeof setTimeout>;
+  firstDirtyAt?: number;
+  pending?: Promise<void>;
+  status?: BrowserPersistenceState["status"];
 }
 
 const registry = new Map<string, OpenDb>();
-const debounceTimers = new Map<string, ReturnType<typeof setTimeout>>();
-// When the oldest un-persisted write for each db happened, so the debounce can
-// be capped at a max-wait ceiling instead of being re-armed forever.
-const firstDirtyAt = new Map<string, number>();
-const persistQueues = new Map<string, Promise<void>>();
+const opening = new Set<string>();
 let lastOpened: string | null = null;
 let sqlStaticPromise: Promise<SqlJsStatic> | null = null;
 let hideFlushRegistered = false;
@@ -81,69 +94,101 @@ export function getActiveDb(name?: string): Database | null {
   return key ? (registry.get(key)?.db ?? null) : null;
 }
 
-export async function persistNow(name?: string): Promise<void> {
-  const names = name ? [name] : [...registry.keys()];
-  for (const key of names) {
-    const timer = debounceTimers.get(key);
-    if (timer !== undefined) {
-      clearTimeout(timer);
-      debounceTimers.delete(key);
-    }
-    firstDirtyAt.delete(key);
-    const open = registry.get(key);
-    if (!open) continue;
-
-    // Capture at call time, then serialize saves so an older async IndexedDB
-    // write can never finish after (and overwrite) a newer snapshot.
-    const bytes = open.db.export();
-    const prior = persistQueues.get(key) ?? Promise.resolve();
-    const queued = prior.then(() => open.store.save(key, bytes));
-    persistQueues.set(key, queued);
+function notify(open: OpenDb, state: BrowserPersistenceState): void {
+  if (open.status === state.status && state.status !== "failed") return;
+  open.status = state.status;
+  try {
+    open.onPersistenceStateChange?.(state);
+  } catch (error) {
+    console.error(error);
+  }
+  if (state.status === "failed") {
     try {
-      await queued;
-    } finally {
-      if (persistQueues.get(key) === queued) persistQueues.delete(key);
+      open.onPersistError?.(state.error);
+    } catch (error) {
+      console.error(error);
     }
   }
 }
 
-export async function closeSqlJsDatabases(name?: string): Promise<void> {
-  const names = name ? [name] : [...registry.keys()];
-  await persistNow(name);
-  for (const key of names) {
-    registry.get(key)?.db.close();
-    await registry.get(key)?.releaseWriterLock?.();
-    registry.delete(key);
-    debounceTimers.delete(key);
-    firstDirtyAt.delete(key);
-    persistQueues.delete(key);
-    if (lastOpened === key) lastOpened = null;
+function clearTimer(open: OpenDb): void {
+  clearTimeout(open.timer);
+  open.timer = undefined;
+  open.firstDirtyAt = undefined;
+}
+
+async function flush(name: string, open: OpenDb): Promise<void> {
+  if (open.inTransaction) throw new Error(`Cannot save ${name} during a transaction.`);
+  const target = open.revision;
+  while (open.savedRevision < target) {
+    if (!open.pending) {
+      clearTimer(open);
+      const revision = open.revision;
+      // Each flight captures the current database once. Later edits share
+      // that flight and save a fresh image only if their revision is newer.
+      open.pending = Promise.resolve().then(async () => {
+        notify(open, { status: "saving", name });
+        try {
+          await open.store.save(name, open.db.export());
+          open.savedRevision = revision;
+          if (open.revision === revision) notify(open, { status: "saved", name });
+        } catch (error) {
+          notify(open, { status: "failed", name, error });
+          throw error;
+        } finally {
+          open.pending = undefined;
+        }
+      });
+    }
+    await open.pending;
   }
 }
 
-function schedulePersist(name: string, debounceMs: number, maxWaitMs: number): void {
-  const now = Date.now();
-  let dirtySince = firstDirtyAt.get(name);
-  if (dirtySince === undefined) {
-    dirtySince = now;
-    firstDirtyAt.set(name, now);
+/** Wait for all edits committed in memory at the time of this call. Safe to retry. */
+export async function persistNow(name?: string): Promise<void> {
+  const targets = name === undefined
+    ? [...registry]
+    : [...registry].filter(([key]) => key === name);
+  const results = await Promise.allSettled(targets.map(([key, open]) => flush(key, open)));
+  const failed = results.find((result) => result.status === "rejected");
+  if (failed) throw failed.reason;
+}
+
+/** A failed close leaves the in-memory database and its writer lock available. */
+export async function closeSqlJsDatabases(name?: string): Promise<void> {
+  const targets = name === undefined
+    ? [...registry]
+    : [...registry].filter(([key]) => key === name);
+  if (targets.some(([, open]) => open.closing)) {
+    throw new Error("A SimplySync database is already closing.");
   }
-  const existing = debounceTimers.get(name);
-  if (existing !== undefined) clearTimeout(existing);
-  // Debounce to coalesce a burst, but never past the max-wait ceiling measured
-  // from the oldest un-persisted write — otherwise a continuous stream re-arms
-  // the timer forever and the writes never reach durable storage.
-  const delay = Math.max(0, Math.min(debounceMs, dirtySince + maxWaitMs - now));
-  debounceTimers.set(
-    name,
-    setTimeout(() => {
-      debounceTimers.delete(name);
-      const open = registry.get(name);
-      void persistNow(name).catch((error) => {
-        open?.onPersistError?.(error);
-      });
-    }, delay),
-  );
+  for (const [, open] of targets) open.closing = true;
+  try {
+    await persistNow(name);
+  } catch (error) {
+    for (const [, open] of targets) open.closing = false;
+    throw error;
+  }
+  for (const [key, open] of targets) {
+    clearTimer(open);
+    open.db.close();
+    registry.delete(key);
+    if (lastOpened === key) lastOpened = null;
+    await open.releaseWriterLock?.();
+  }
+}
+
+function schedulePersist(name: string, open: OpenDb, debounceMs: number, maxWaitMs: number): void {
+  open.revision += 1;
+  const now = Date.now();
+  open.firstDirtyAt ??= now;
+  clearTimeout(open.timer);
+  const delay = Math.max(0, Math.min(debounceMs, open.firstDirtyAt + maxWaitMs - now));
+  open.timer = setTimeout(() => {
+    clearTimer(open);
+    void flush(name, open).catch(() => undefined);
+  }, delay);
+  notify(open, { status: "saving", name });
 }
 
 /**
@@ -163,51 +208,66 @@ export function createSqlJsDriverFactory(
     options.acquireWriterLock ?? acquireBrowserWriterLock;
 
   return async (name: string): Promise<SqliteDriver> => {
-    if (registry.has(name)) {
+    if (registry.has(name) || opening.has(name)) {
       throw new Error(`SimplySync database ${name} is already open in this page.`);
     }
+    opening.add(name);
 
     let releaseWriterLock: (() => Promise<void>) | undefined;
-    if (writerLock !== "disabled") {
-      const lock = await acquireWriterLock(name);
-      if (lock.acquired) {
-        releaseWriterLock = lock.release;
-      } else {
-        const detail =
-          lock.reason === "held"
-            ? "another tab or window is already using it"
-            : "this browser does not provide the Web Locks API";
-        throw new Error(
-          `Cannot open SimplySync database ${name}: ${detail}.`,
-        );
-      }
-    }
-
-    sqlStaticPromise ??= initSqlJs(
-      options.locateFile ? { locateFile: options.locateFile } : undefined,
-    );
-    let db: Database;
+    let open: OpenDb;
     try {
+      if (writerLock !== "disabled") {
+        const lock = await acquireWriterLock(name);
+        if (!lock.acquired) {
+          const detail =
+            lock.reason === "held"
+              ? "another tab or window is already using it"
+              : "this browser does not provide the Web Locks API";
+          throw new Error(`Cannot open SimplySync database ${name}: ${detail}.`);
+        }
+        releaseWriterLock = lock.release;
+      }
+
+      sqlStaticPromise ??= initSqlJs(
+        options.locateFile ? { locateFile: options.locateFile } : undefined,
+      );
       const SQL = await sqlStaticPromise;
       const prior = await options.store.load(name);
-      db = prior ? new SQL.Database(prior) : new SQL.Database();
-      registry.set(name, {
-        db,
+      open = {
+        db: prior ? new SQL.Database(prior) : new SQL.Database(),
         store: options.store,
         onPersistError: options.onPersistError,
+        onPersistenceStateChange: options.onPersistenceStateChange,
         releaseWriterLock,
-      });
+        revision: 0,
+        savedRevision: 0,
+        closing: false,
+        inTransaction: false,
+        transactionDirty: false,
+      };
+      registry.set(name, open);
       lastOpened = name;
       registerHideFlush();
+      if (prior) notify(open, { status: "saved", name });
     } catch (error) {
       await releaseWriterLock?.();
       throw error;
+    } finally {
+      opening.delete(name);
     }
+
+    const db = open.db;
+    const allowWrite = () => {
+      if (open.closing) throw new Error(`SimplySync database ${name} is closing or closed.`);
+    };
+    const dirty = () => schedulePersist(name, open, debounceMs, maxWaitMs);
 
     return {
       exec(sql, params) {
+        allowWrite();
         db.run(sql, (params ?? []) as BindParams);
-        schedulePersist(name, debounceMs, maxWaitMs);
+        if (open.inTransaction) open.transactionDirty = true;
+        else dirty();
       },
       select<R = Record<string, unknown>>(
         sql: string,
@@ -224,16 +284,24 @@ export function createSqlJsDriverFactory(
         }
       },
       transaction<T>(fn: () => T): T {
+        allowWrite();
         db.run("BEGIN");
+        open.inTransaction = true;
+        open.transactionDirty = false;
+        let result: T;
         try {
-          const result = fn();
+          result = fn();
           db.run("COMMIT");
-          schedulePersist(name, debounceMs, maxWaitMs);
-          return result;
         } catch (error) {
+          open.transactionDirty = false;
           db.run("ROLLBACK");
           throw error;
+        } finally {
+          open.inTransaction = false;
         }
+        if (open.transactionDirty) dirty();
+        open.transactionDirty = false;
+        return result;
       },
     };
   };

@@ -757,7 +757,7 @@ class SyncEngine(
      * Returns an empty list when no close is pending. The old credential is
      * forgotten once every configured relay reports CLOSED or NOT_FOUND.
      */
-    suspend fun closePreviousAppOwner(): List<OwnerCloseResult> {
+    suspend fun closePreviousAppOwner(attachmentsMigrated: Boolean = false): List<OwnerCloseResult> {
         bootJob.join()
         val (current, retiring) = lock.withLock {
             val current = identity ?: return emptyList()
@@ -778,7 +778,7 @@ class SyncEngine(
             if (identity !== current) return emptyList()
             transports.map { normalizeBase(it.url) }
         }
-        val results = bases.map { base -> closeRetiringOwner(base, retiring) }
+        val results = bases.map { base -> closeRetiringOwner(base, retiring, attachmentsMigrated) }
         // With no relay configured nothing could be closed yet; keep the
         // credential for when one is.
         if (results.isNotEmpty() && results.all {
@@ -792,21 +792,21 @@ class SyncEngine(
         return results
     }
 
-    private suspend fun closeRetiringOwner(base: String, retiring: Identity): OwnerCloseResult {
+    private suspend fun closeRetiringOwner(
+        base: String,
+        retiring: Identity,
+        attachmentsMigrated: Boolean,
+    ): OwnerCloseResult {
         if (!lock.withLock { store.relayCaughtUp(base) }) {
             return OwnerCloseResult(base, OwnerCloseResult.Outcome.PENDING)
         }
         return try {
-            RelayTransportFactory.create(base, retiring.ownerId, retiring.relayAuth).closeOwner()
-            OwnerCloseResult(base, OwnerCloseResult.Outcome.CLOSED)
+            val outcome = RelayTransportFactory.create(base, retiring.ownerId, retiring.relayAuth)
+                .retireOwner(attachmentsMigrated)
+            OwnerCloseResult(base, outcome)
         } catch (e: RelayClient.RelayException) {
-            when (e.status) {
-                // Already closed — by an earlier attempt, or by whoever else
-                // holds the leaked token. Either way the old data is gone here.
-                410 -> OwnerCloseResult(base, OwnerCloseResult.Outcome.CLOSED)
-                404 -> OwnerCloseResult(base, OwnerCloseResult.Outcome.NOT_FOUND)
-                else -> OwnerCloseResult(base, OwnerCloseResult.Outcome.FAILED, "close failed: ${e.status}")
-            }
+            OwnerCloseResult(base, OwnerCloseResult.Outcome.FAILED,
+                "Owner retirement was not confirmed (HTTP ${e.status}).")
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -1536,19 +1536,24 @@ class SyncEngine(
             if (lock.withLock { this.identity } !== id) break
             try {
                 backfillOutboxForNewRelay(base)
-                // Drain the complete local backlog before reporting Synced. A
-                // full batch means another page may remain.
                 var pushed = 0
-                while (true) {
-                    val batch = pushOutbox(base, id)
-                    pushed += batch
-                    if (batch < 1000) break
+                var pushFailure: Exception? = null
+                try {
+                    while (true) {
+                        val batch = pushOutbox(base, id)
+                        if (batch == 0) break
+                        pushed += batch
+                    }
+                } catch (e: Exception) {
+                    val failure = classifyError(e)
+                    if (failure.kind != "readOnly" && failure.kind != "payloadTooLarge") throw e
+                    pushFailure = e
                 }
                 // Nothing left to send means the post-wipe re-seed has landed and
                 // this relay holds a full copy again. Checked after the drain, so
                 // the pass that detects the wipe (push runs before pull) can't
                 // clear it.
-                if (pushed == 0) lock.withLock { reseedingRelays.remove(base) }
+                if (pushed == 0 && pushFailure == null) lock.withLock { reseedingRelays.remove(base) }
                 // Likewise, pull until the relay returns an empty page. Guard
                 // against a buggy relay returning data without advancing its
                 // cursor so one sync call cannot spin forever. The cursor is
@@ -1565,8 +1570,9 @@ class SyncEngine(
                     visitedCursors += after
                     if (page.pulled == 0 || after == before) break
                 }
-                anySuccess = true
                 lock.withLock { relayHealth[base] = RelayHealth(lastSyncedAt = isoNow()) }
+                pushFailure?.let { throw it }
+                anySuccess = true
             } catch (e: Exception) {
                 val failure = classifyError(e)
                 if (firstFailure == null) firstFailure = failure
@@ -1574,7 +1580,7 @@ class SyncEngine(
                     relayHealth[base] = RelayHealth(
                         // Keep the last good sync time so "failing since when" is visible.
                         lastSyncedAt = relayHealth[base]?.lastSyncedAt,
-                        lastFailure = RelayFailure(failure.kind, failure.message, isoNow()),
+                        lastFailure = RelayFailure(failure.kind, failure.message, isoNow(), failure.retryAt),
                     )
                 }
             }
@@ -1611,6 +1617,9 @@ class SyncEngine(
         // own HLCs — monotonically increasing — so a string high-water mark paginates
         // correctly. On upgrade the cursor is unset and starts at "" (re-push once; the
         // relay dedupes by event id).
+        val relay = RelayTransportFactory.create(base, identity.ownerId, identity.relayAuth)
+        val http = relay as? RelayClient
+        val limit = if (http == null) 1_000 else RelayClient.MAX_PUSH_EVENTS
         val cursorKey = "push:$base"
         val pending = lock.withLock {
             // After an owner switch the outbox holds envelopes sealed for the
@@ -1619,7 +1628,7 @@ class SyncEngine(
             if (this.identity?.ownerId != identity.ownerId) return@withLock emptyList()
             val after = store.getMeta(cursorKey) ?: ""
             (store.driver?.select(
-                "select event_id, envelope_json from \"${Store.OUTBOX}\" where event_id > ? order by event_id asc limit 1000",
+                "select event_id, envelope_json from \"${Store.OUTBOX}\" where event_id > ? order by event_id asc limit $limit",
                 listOf(SqliteValue.Text(after)),
             ) ?: emptyList()).mapNotNull { row ->
                 val eid = (row["event_id"] as? SqliteValue.Text)?.value
@@ -1627,11 +1636,24 @@ class SyncEngine(
                 if (eid != null && js != null) eid to js else null
             }
         }
-        if (pending.isEmpty()) return 0
-        val envelopes = pending.mapNotNull { (_, js) ->
-            runCatching { json.decodeFromString(SyncEnvelope.serializer(), js) }.getOrNull()
+        val first = pending.firstOrNull() ?: return 0
+        val envelopes = pending.map { (_, encoded) ->
+            json.decodeFromString(SyncEnvelope.serializer(), encoded)
         }
-        RelayTransportFactory.create(base, identity.ownerId, identity.relayAuth).push(envelopes)
+        var count = http?.pushBodyPrefixCount(envelopes) ?: envelopes.size
+        if (count == 0) throw OversizedPushEvent(first.first)
+        while (true) {
+            try {
+                relay.push(envelopes.take(count))
+                break
+            } catch (e: RelayClient.RelayException) {
+                if (http == null || classifyError(e).kind != "payloadTooLarge") throw e
+                if (lock.withLock { this.identity } !== identity) return 0
+                if (count == 1) throw OversizedPushEvent(first.first, e.status)
+                count /= 2
+            }
+        }
+        val submitted = pending.take(count)
         val pushedAt = isoNow()
         lock.withLock {
             // The owner changed while this request was in flight (restore/reset
@@ -1640,16 +1662,16 @@ class SyncEngine(
             // first backfill. Compared by instance: an import of this same
             // owner's backup also wiped the outbox and must re-seed.
             if (this.identity !== identity) return@withLock
-            for ((eid, _) in pending) {
+            for ((eid, _) in submitted) {
                 store.driver?.exec(
                     // `pushed_at` marks "reached at least one relay" — keep the earliest via coalesce.
                     "update \"${Store.OUTBOX}\" set pushed_at = coalesce(pushed_at, ?) where event_id = ?",
                     listOf(SqliteValue.Text(pushedAt), SqliteValue.Text(eid)),
                 )
             }
-            store.setMeta(cursorKey, pending.last().first)
+            store.setMeta(cursorKey, submitted.last().first)
         }
-        return pending.size
+        return count
     }
 
     /**
@@ -1996,12 +2018,17 @@ class SyncEngine(
 
     // ----- Relay status -------------------------------------------------------
 
-    private data class ClassifiedFailure(val kind: String, val status: Int?, val message: String)
+    private data class ClassifiedFailure(
+        val kind: String, val status: Int?, val message: String, val retryAt: String? = null,
+    )
+
+    private class OversizedPushEvent(eventId: String, val status: Int? = null) :
+        Exception("Event $eventId exceeds the relay's event size limit. This event is still queued locally.")
 
     // Terminal kinds need user/operator action (re-auth, free quota, fix request),
     // so the poller backs off rather than hammering. rateLimited also backs off
     // but is not "terminal" (it self-heals).
-    private val terminalKinds = setOf("authRejected", "quotaExceeded", "badRequest")
+    private val terminalKinds = setOf("authRejected", "quotaExceeded", "payloadTooLarge", "badRequest")
 
     /**
      * Map a thrown sync error to the TS engine's `SyncFailureKind` taxonomy. HTTP
@@ -2013,17 +2040,30 @@ class SyncEngine(
 
     private fun classifyError(e: Throwable): ClassifiedFailure {
         if (e is PullCursorCycleException) return ClassifiedFailure("serverError", null, describe(e))
-        val status = (e as? RelayClient.RelayException)?.status
-            ?: return ClassifiedFailure("unreachable", null, describe(e))
+        if (e is OversizedPushEvent) return ClassifiedFailure("payloadTooLarge", e.status, describe(e))
+        if (e !is RelayClient.RelayException) return ClassifiedFailure("unreachable", null, describe(e))
+        val status = e.status
+        val detail = if (status == 403 || status == 413 || status == 429) {
+            runCatching { json.decodeFromString<RelayErrorBody>(e.bodyText) }.getOrNull()
+        } else null
+        val oversized = detail?.code in setOf("push_batch_too_large", "event_too_large") ||
+            detail?.error in setOf("Payload too large", "Too many events in one push", "Event is too large")
         val kind = when {
             status == 401 || status == 403 -> "authRejected"
-            status == 413 -> "quotaExceeded"
+            status == 402 -> "readOnly"
+            status == 413 -> if (oversized) "payloadTooLarge" else "quotaExceeded"
             status == 429 -> "rateLimited"
             status >= 500 -> "serverError"
             status >= 400 -> "badRequest"
             else -> "unknown"
         }
-        return ClassifiedFailure(kind, status, describe(e))
+        val message = when {
+            status == 402 -> "The relay is read-only. Local changes are queued until writes resume."
+            detail?.code == "owner_limit_reached" ->
+                "The relay has no free identity slot. Free a different slot to upload this owner."
+            else -> describe(e)
+        }
+        return ClassifiedFailure(kind, status, message, detail?.resetsAt?.takeIf { status == 429 })
     }
 
     /**
@@ -2080,7 +2120,6 @@ class SyncEngine(
             }
             bare.copy(
                 reachable = true,
-                lastFailure = null,
                 version = status.server?.version,
                 usedBytes = status.account?.usedBytes,
                 quotaBytes = status.account?.quotaBytes,
@@ -2094,7 +2133,7 @@ class SyncEngine(
             val failure = classifyError(e)
             bare.copy(
                 reachable = false,
-                lastFailure = RelayFailure(failure.kind, failure.message, isoNow()),
+                lastFailure = RelayFailure(failure.kind, failure.message, isoNow(), failure.retryAt),
             )
         }
     }

@@ -16,7 +16,7 @@ them apart, and you can move between them or run both at once.
 Cloudflare comes first below because it needs the least operating;
 [On your own server](#on-your-own-server) covers the Go relay.
 
-Your relay URL does not need to be secret. SimplySync encrypts every sync event
+A self-hosted relay’s base URL can be public. A SimplySync Cloud personal relay URL is a private paid capability. Keep it out of source code, screenshots and support logs. SimplySync encrypts every sync event
 on the device before uploading it, and the relay never receives the owner's
 decryption key. Each owner is also protected by a private write capability
 derived from the recovery key.
