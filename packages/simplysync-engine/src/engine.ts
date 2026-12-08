@@ -230,7 +230,7 @@ export const createSync =
       insert(table, values, options) {
         return mutations.mutate(
           table,
-          values as Record<string, unknown>,
+          values,
           "insert",
           options,
         );
@@ -238,7 +238,7 @@ export const createSync =
       update(table, values, options) {
         return mutations.mutate(
           table,
-          values as Record<string, unknown>,
+          values,
           "update",
           options,
         );
@@ -246,7 +246,7 @@ export const createSync =
       upsert(table, values, options) {
         return mutations.mutate(
           table,
-          values as Record<string, unknown>,
+          values,
           "upsert",
           options,
         );

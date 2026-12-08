@@ -85,10 +85,7 @@ export function createOutbox(
     markOutboxDelivered(eventId, sourceRelay);
   };
 
-  const listUnsealedOutbox = (): readonly {
-    eventId: string;
-    payloadJson: string;
-  }[] => {
+  const listUnsealedOutbox = () => {
     const { driver } = state;
     if (!driver) return [];
     return driver
@@ -322,11 +319,7 @@ export function createOutbox(
 
   // --- Relay stream-purge queue (drained by relay.ts during sync) ------------
 
-  const listPurgeQueue = (): Array<{
-    table: string;
-    rowId: string;
-    ackedBases: string[];
-  }> => {
+  const listPurgeQueue = () => {
     const { driver } = state;
     if (!driver) return [];
     return driver

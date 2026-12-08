@@ -2,6 +2,17 @@ import { SYNC_LOG_CAP, SYNC_LOG_TABLE } from "../constants.js";
 import type { SyncFailureKind, SyncLogEntry } from "../../engine-types.js";
 import type { EngineState } from "../state.js";
 
+// Both shapes derive from the public `SyncLogEntry`, so a new log field is
+// declared once. A caller supplies everything but the stamps the store adds
+// (`seq`, `at`), and may omit the counters; SQLite stores absent values as NULL.
+type Counter = "pushed" | "pulled" | "applied";
+type SyncLogInput = Omit<SyncLogEntry, "seq" | "at" | Counter> &
+  Partial<Pick<SyncLogEntry, Counter>>;
+type SyncLogRow = Omit<SyncLogEntry, "kind" | "message"> & {
+  kind: SyncFailureKind | null;
+  message: string | null;
+};
+
 /**
  * Device-local sync diagnostics log (never synced).
  * Reads `state.driver` at call time, so it no-ops before the driver opens.
@@ -9,16 +20,7 @@ import type { EngineState } from "../state.js";
 export function createSyncLog(state: EngineState) {
   // --- Sync diagnostics log (device-local; not synced) -----------------------
 
-  const appendSyncLog = (entry: {
-    relay: string;
-    phase: string;
-    result: "ok" | "fail";
-    kind?: SyncFailureKind;
-    message?: string;
-    pushed?: number;
-    pulled?: number;
-    applied?: number;
-  }) => {
+  const appendSyncLog = (entry: SyncLogInput) => {
     const { driver } = state;
     if (!driver) return;
     driver.exec(
@@ -48,32 +50,14 @@ export function createSyncLog(state: EngineState) {
     const { driver } = state;
     if (!driver) return [];
     return driver
-      .select<{
-        seq: number;
-        at: string;
-        relay: string;
-        phase: string;
-        result: "ok" | "fail";
-        kind: SyncFailureKind | null;
-        message: string | null;
-        pushed: number;
-        pulled: number;
-        applied: number;
-      }>(
+      .select<SyncLogRow>(
         `select * from "${SYNC_LOG_TABLE}" order by seq desc limit ?`,
         [limit],
       )
       .map((row) => ({
-        seq: row.seq,
-        at: row.at,
-        relay: row.relay,
-        phase: row.phase,
-        result: row.result,
+        ...row,
         kind: row.kind ?? undefined,
         message: row.message ?? undefined,
-        pushed: row.pushed,
-        pulled: row.pulled,
-        applied: row.applied,
       }));
   };
 
