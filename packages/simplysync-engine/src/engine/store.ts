@@ -41,6 +41,18 @@ function hlcMillis(hlc: string): number | null {
 
 export type Store = ReturnType<typeof createStore>;
 
+// Both sync-log shapes derive from the public `SyncLogEntry`, so a new log
+// field is declared once. A caller supplies everything but the stamps the store
+// adds (`seq`, `at`), and may omit the counters; SQLite stores absent values as
+// NULL.
+type SyncLogCounter = "pushed" | "pulled" | "applied";
+type SyncLogInput = Omit<SyncLogEntry, "seq" | "at" | SyncLogCounter> &
+  Partial<Pick<SyncLogEntry, SyncLogCounter>>;
+type SyncLogRow = Omit<SyncLogEntry, "kind" | "message"> & {
+  kind: SyncFailureKind | null;
+  message: string | null;
+};
+
 function sqliteDefault(value: unknown): string {
   if (typeof value === "number" && Number.isFinite(value)) return String(value);
   if (typeof value === "string") return `'${value.replaceAll("'", "''")}'`;
@@ -207,16 +219,7 @@ export function createStore(
 
   // --- Sync diagnostics log (device-local; not synced) -----------------------
 
-  const appendSyncLog = (entry: {
-    relay: string;
-    phase: string;
-    result: "ok" | "fail";
-    kind?: SyncFailureKind;
-    message?: string;
-    pushed?: number;
-    pulled?: number;
-    applied?: number;
-  }) => {
+  const appendSyncLog = (entry: SyncLogInput) => {
     const { driver } = state;
     if (!driver) return;
     driver.exec(
@@ -246,32 +249,14 @@ export function createStore(
     const { driver } = state;
     if (!driver) return [];
     return driver
-      .select<{
-        seq: number;
-        at: string;
-        relay: string;
-        phase: string;
-        result: "ok" | "fail";
-        kind: SyncFailureKind | null;
-        message: string | null;
-        pushed: number;
-        pulled: number;
-        applied: number;
-      }>(
+      .select<SyncLogRow>(
         `select * from "${SYNC_LOG_TABLE}" order by seq desc limit ?`,
         [limit],
       )
       .map((row) => ({
-        seq: row.seq,
-        at: row.at,
-        relay: row.relay,
-        phase: row.phase,
-        result: row.result,
+        ...row,
         kind: row.kind ?? undefined,
         message: row.message ?? undefined,
-        pushed: row.pushed,
-        pulled: row.pulled,
-        applied: row.applied,
       }));
   };
 
@@ -657,11 +642,7 @@ export function createStore(
 
   // --- Relay stream-purge queue (drained by relay.ts during sync) ------------
 
-  const listPurgeQueue = (): Array<{
-    table: string;
-    rowId: string;
-    ackedBases: string[];
-  }> => {
+  const listPurgeQueue = () => {
     const { driver } = state;
     if (!driver) return [];
     return driver
@@ -724,10 +705,7 @@ export function createStore(
   // pending from sealed never has to be understood outside this file.
 
   /** Rows still holding the plaintext-pending marker, oldest event id first. */
-  const listUnsealedOutbox = (): readonly {
-    eventId: string;
-    payloadJson: string;
-  }[] => {
+  const listUnsealedOutbox = () => {
     const { driver } = state;
     if (!driver) return [];
     return driver
@@ -1008,7 +986,7 @@ export function createStore(
 
   // Insert the durable, plaintext-pending outbox marker for one replicated
   // event. Called from INSIDE the same `driver.transaction(...)` as the row
-  // write it accompanies (see mutations-lifecycle.ts `mutate`/`batch`) so the
+  // write it accompanies (see mutations.ts `mutate`/`batch`) so the
   // row and its marker commit — or roll back — together: if the process dies
   // before this line runs, the row write itself never committed either. No
   // encryption happens here (that's async; it would have to run outside any
