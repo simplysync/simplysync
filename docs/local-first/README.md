@@ -87,6 +87,7 @@ app recovery phrase can recover the encrypted rows.
 ## Good to know
 
 - **Conflicts resolve row-level last-writer-wins** (by an HLC), not field-level.
+- **State, not history** — only the current version of each row is kept, on the device and on the relay; there is no built-in undo or audit trail ([why](./sync.md#i-need-an-older-version-of-a-row)).
 - **Capability auth, not identity** — anyone with the relay-auth token can sync that owner; no login, no key rotation.
 - **Availability, not confidentiality** — a bad relay can stall or reorder sync, never read or forge data ([threat model](./sync.md#threat-model)).
 - **Per-owner storage quota** (default 1 GiB) — at the cap the relay returns `413`; reclaim space with compaction or raise it on your own relay ([managing storage](./sync.md#limits)).

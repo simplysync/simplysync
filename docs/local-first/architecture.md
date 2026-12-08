@@ -128,6 +128,13 @@ So a write to `entry` re-runs every cached query that references `"entry"` — a
 nothing else — then those components re-render. No manual invalidation, no
 refetch wiring.
 
+**What a write costs.** Each affected query is re-run in full and its result
+compared row by row; results are not maintained incrementally. A write therefore
+costs the sum of every live query on that table, synchronously. Indexed,
+paginated, and aggregate queries stay well under a millisecond at 100,000 rows.
+A live query that returns tens of thousands of rows does not: keep live queries
+bounded with `limit` and an index, and page through large lists.
+
 ## Building, testing, running
 
 ```sh
