@@ -45,7 +45,7 @@ export function createRelaySync(
       : 60_000;
   // Explicit-only mode (config.autoSync === false). Every automatic trigger —
   // the poll tick here, and a local write, boot, focus/online, promotion to
-  // Leader from mutations-lifecycle — reaches this module through the one
+  // Leader from lifecycle.ts — reaches this module through the one
   // `sync` it publishes, so suppressing that single entry covers all of them;
   // `syncNow` stays the explicit entry `engine.sync()` is bound to.
   const autoSyncEnabled = config.autoSync !== false;
