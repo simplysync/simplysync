@@ -906,6 +906,11 @@ device edits a note's title and the other edits its body, the row with the
 greater HLC replaces the other outright — the losing device's edit to the *other*
 column is gone. `compareHlc` is the only tiebreaker; there is no merge.
 
+For one person entering short records this is rare. It bites when a row holds a
+long field edited repeatedly on several devices, such as a note body. If losing
+an edit there is unacceptable, handle it in the app: store revisions as their
+own rows, or keep the losing version as a "conflicted copy" row.
+
 One deliberate exception to "the whole row replaces": a payload value of `NULL`
 in a column whose type does not allow `NULL` is skipped on apply rather than
 written (`projectRow` in `store.ts`). Such a value means "this column was never
@@ -914,6 +919,23 @@ so a device that already holds a real value keeps it. The cost is that two
 devices applying the same event can briefly differ in that column: a device
 without the row stores `NULL`, a device with an older value keeps it. The next
 full-row write from either device converges them.
+
+### …I need an older version of a row?
+
+You can't get one. SimplySync syncs **state, not history**: a write replaces the
+row in place, and [compaction](#compaction) drops superseded events from the
+relay. That is deliberate, and several things depend on it:
+
+- Every event carries the whole row, so the newest event per row is all a fresh
+  device needs.
+- Storage grows with the number of rows, not the number of edits, on the device
+  and under the relay's per-owner quota.
+- A lost relay is re-seeded from current rows alone.
+
+The cost is no undo, audit trail, or time travel across devices. If the app
+needs those, model them as data: one row per revision. Note that this is about
+past versions only: a deleted row is still kept as a tombstone (see
+[Known limitations](#known-limitations-roadmap-hooks)).
 
 ### …a device's clock is wrong?
 
@@ -934,6 +956,8 @@ what the design guarantees; availability is what self-hosting is for.
 ## Known limitations / roadmap hooks
 
 - Row-level LWW only; no field-level merge or richer CRDTs.
+- No change history: only the current version of each row is kept
+  ([why](#i-need-an-older-version-of-a-row)).
 - Single owner per client; no sharing/multi-owner yet.
 - Pull responses are gzip-compressed when the client accepts it (Go relay
   explicitly, Cloudflare at the edge); pushes are not compressed, and there is

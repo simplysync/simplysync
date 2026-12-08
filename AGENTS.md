@@ -24,6 +24,7 @@ Kotlin, and Swift — and all four must stay wire-compatible.
 | App sync-port drift | `bun run app-port:check` | Fails when upstream sync/protocol code or the iOS/Android app ports changed without an intentional baseline refresh |
 | Explain that drift | `bun run sync:diff` | Read-only. Shows the actual divergent lines, ignoring the mechanical Swift/Kotlin rewrites — run this before refreshing any baseline |
 | Conformance corpus | `bun run vectors:check` / `vectors:gen` | The corpus has three checked-in copies (TS, Swift, Kotlin); `gen` writes all three, `check` fails if they drift apart |
+| Sync-rule conformance | see [Changing a sync rule](docs/local-first/native.md#changing-a-sync-rule) | The corpus's `convergence` section is the hand-written spec all three engines pull and assert; add a case there before changing how events are admitted or merged |
 | Go relay build/vet | `cd apps/relay-go && go build ./... && go vet ./...` | Go 1.25 toolchain (auto-fetched via `GOTOOLCHAIN=auto`), cgo-free |
 | Dev: canonical relay | `bun run relay:go` | Go relay, ciphertext-only store |
 | Dev: canonical app | `bun run todo:dev` | relay + two devices converging; stays up for `bun run todo …` |

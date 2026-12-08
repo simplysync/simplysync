@@ -285,6 +285,30 @@ bound to (`headerCanonical`, `payloadCanonical`) so a canonical-JSON drift names
 itself instead of surfacing as an opaque ciphertext mismatch, and `hlcOrder`
 pins the last-write-wins tiebreak — including the cases where locale collation
 disagrees with code-unit order, which is a drift that has actually shipped.
+`canonicalJson` and `hlc` pin key sorting, escaping, stamp construction, and the
+future-drift bound as plain input/output pairs.
+
+The `convergence` section goes past the protocol and checks the engines. It
+holds a fixed list of sealed events and the tables an engine must end up with
+after pulling them: which row version survives, and which events stay in the
+deferred queue. All three engines pull the same list through their real relay
+path against a stub relay. Each case owns one row named after the rule it
+covers (`late-older-loses`, `whole-row-replace`, `unknown-table`, …), so a
+failing test names the rule.
+
+| Engine | Test |
+| --- | --- |
+| TypeScript | `packages/simplysync-engine/test/convergence-vectors.test.ts` |
+| Swift | `apps/todolist/swift/Tests/SimplySyncTests/CorpusTests.swift` |
+| Kotlin | `apps/todolist/kotlin/src/test/kotlin/com/simplysync/kotlin/CorpusTest.kt` |
+
+The other sections are computed from the TypeScript protocol. The convergence
+expectations are written by hand in
+`packages/simplysync-protocol/scripts/gen-vectors.ts`: they are the
+specification, and the TypeScript engine is tested against them like the others.
+A difference that is declared in [Feature support by engine](#feature-support-by-engine)
+is recorded in the corpus too: TypeScript keeps an event whose unknown columns
+it may fill after an upgrade, so it asserts `expect.deferredTypeScript`.
 
 **Swift** — host-side, no simulator needed:
 
@@ -323,6 +347,31 @@ contracts. Break any one and decryption fails or owners drift:
   string order *is* causal order and `eventId = hlc` keeps relay compaction sound.
 - **AES-256-GCM, 12-byte random nonce per event**, ciphertext stored as
   `ct‖tag`, everything base64url (no padding) on the wire.
+
+## Changing a sync rule
+
+The three engines share rules, not code, so a change to how events are
+admitted or merged has to land three times. Do it in this order:
+
+1. **Write the case first.** Add a block to `convergenceCases()` in
+   `gen-vectors.ts` with the events and the rows and deferred event ids you
+   expect, then run `bun run vectors:gen`. Give the case its own row id; event
+   ids must be unique across the corpus because engines dedupe on them.
+2. **Watch all three tests fail**, then change the TypeScript engine
+   (`packages/simplysync-engine/src/engine/admission.ts` is the one place that
+   decides apply, defer, or reject), then Swift and Kotlin (`pullAndApply` and
+   `replayDeferredRows` in each `SyncEngine`).
+3. **Run the live matrix** with `bun run todo:e2e`. The corpus proves each
+   engine applies a fixed input the same way; the matrix proves real clients
+   converge through the real Go relay.
+
+An existing case changes only when the rule itself changes. If a port fails a
+case it used to pass, the port is wrong, not the corpus.
+
+What may differ between engines is internal structure: table layout beyond the
+application tables, how the outbox is stored, threading. What may not differ is
+anything the corpus or the wire can observe, unless the feature table above
+declares it.
 
 ## Read next
 

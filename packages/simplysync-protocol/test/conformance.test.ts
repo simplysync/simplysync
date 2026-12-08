@@ -5,8 +5,10 @@ import {
   base64UrlDecode,
   base64UrlEncode,
   compareHlc,
+  createHlc,
   decryptEnvelope,
   deriveIdentity,
+  getHlcAdmissibility,
   unsafeSealPayloadWithNonce,
   type SyncPayload,
 } from "../src/index.ts";
@@ -15,7 +17,7 @@ import vectors from "./vectors.json";
 // The generated cross-language conformance corpus (see
 // scripts/gen-vectors.ts). This is the byte-compatibility contract shared
 // with the Swift (apps/todolist/swift/verify) and Kotlin
-// (apps/todolist/kotlin) ports: same recovery credential in, same
+// (packages/simplysync-kotlin) ports: same recovery credential in, same
 // ownerId/relayAuth/streamId/ciphertext out. If any of these assertions ever
 // fail, the protocol's wire format drifted — regenerate the corpus
 // deliberately and review the diff, don't just update this file.
@@ -121,4 +123,29 @@ describe("cross-language crypto conformance corpus", () => {
       });
     }
   });
+});
+
+describe("canonicalJson corpus", () => {
+  for (const testCase of vectors.canonicalJson) {
+    test(testCase.name, () => {
+      expect(canonicalJson(testCase.value)).toBe(testCase.expect);
+    });
+  }
+});
+
+describe("HLC corpus", () => {
+  for (const testCase of vectors.hlc.make) {
+    test(`makes ${testCase.expect}`, () => {
+      expect(createHlc(testCase.deviceId, testCase.millis, testCase.counter)).toBe(
+        testCase.expect,
+      );
+    });
+  }
+  for (const testCase of vectors.hlc.admissibility) {
+    test(`admissibility: ${testCase.name}`, () => {
+      expect(getHlcAdmissibility(testCase.hlc, vectors.hlc.nowMillis)).toBe(
+        testCase.expect as ReturnType<typeof getHlcAdmissibility>,
+      );
+    });
+  }
 });

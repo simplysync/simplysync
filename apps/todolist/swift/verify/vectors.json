@@ -59,5 +59,1195 @@
       "expect": "eq",
       "why": "An event id is its own HLC, so re-applying one must be a no-op, not a win."
     }
-  ]
+  ],
+  "canonicalJson": [
+    {
+      "name": "keys sort by code unit, uppercase first",
+      "value": {
+        "b": 1,
+        "a": 2,
+        "A": 3
+      },
+      "expect": "{\"A\":3,\"a\":2,\"b\":1}"
+    },
+    {
+      "name": "nested objects sort at every depth",
+      "value": {
+        "z": {
+          "y": 1,
+          "x": 2
+        },
+        "a": [
+          {
+            "d": 1,
+            "c": 2
+          }
+        ]
+      },
+      "expect": "{\"a\":[{\"c\":2,\"d\":1}],\"z\":{\"x\":2,\"y\":1}}"
+    },
+    {
+      "name": "arrays keep their order",
+      "value": [
+        3,
+        1,
+        2
+      ],
+      "expect": "[3,1,2]"
+    },
+    {
+      "name": "null, booleans and empty containers",
+      "value": {
+        "n": null,
+        "t": true,
+        "f": false,
+        "o": {},
+        "a": []
+      },
+      "expect": "{\"a\":[],\"f\":false,\"n\":null,\"o\":{},\"t\":true}"
+    },
+    {
+      "name": "integers and short decimals",
+      "value": [
+        0,
+        -1,
+        42,
+        1.5,
+        -2.25,
+        9007199254740991
+      ],
+      "expect": "[0,-1,42,1.5,-2.25,9007199254740991]"
+    },
+    {
+      "name": "escapes and non-ASCII",
+      "value": {
+        "s": "q\" b\\ nl\n tab\t ctl\u0001 emoji 🌍 cjk 中文 slash /"
+      },
+      "expect": "{\"s\":\"q\\\" b\\\\ nl\\n tab\\t ctl\\u0001 emoji 🌍 cjk 中文 slash /\"}"
+    }
+  ],
+  "hlc": {
+    "nowMillis": 1767225600000,
+    "make": [
+      {
+        "deviceId": "dev1",
+        "millis": 0,
+        "counter": 0,
+        "expect": "0000000000-0000-dev1"
+      },
+      {
+        "deviceId": "dev1",
+        "millis": 1767225600000,
+        "counter": 0,
+        "expect": "00mjuohs00-0000-dev1"
+      },
+      {
+        "deviceId": "Dev_A-9",
+        "millis": 1767225600000,
+        "counter": 35,
+        "expect": "00mjuohs00-000z-Dev_A-9"
+      },
+      {
+        "deviceId": "dev1",
+        "millis": 1767225600000,
+        "counter": 1679615,
+        "expect": "00mjuohs00-zzzz-dev1"
+      }
+    ],
+    "admissibility": [
+      {
+        "name": "past stamp",
+        "hlc": "00mjt91xc0-0000-dev1",
+        "expect": "admissible"
+      },
+      {
+        "name": "exactly at the drift bound",
+        "hlc": "00mjuoo7hc-0000-dev1",
+        "expect": "admissible"
+      },
+      {
+        "name": "one millisecond past the drift bound",
+        "hlc": "00mjuoo7hd-0000-dev1",
+        "expect": "future"
+      },
+      {
+        "name": "ISO timestamp is not an HLC",
+        "hlc": "2026-01-01T00:00:00.000Z",
+        "expect": "malformed"
+      },
+      {
+        "name": "uppercase millis",
+        "hlc": "00MPQRE1QY-0000-dev1",
+        "expect": "malformed"
+      },
+      {
+        "name": "short counter",
+        "hlc": "00mpqre1qy-000-dev1",
+        "expect": "malformed"
+      },
+      {
+        "name": "missing device id",
+        "hlc": "00mpqre1qy-0000-",
+        "expect": "malformed"
+      },
+      {
+        "name": "empty string",
+        "hlc": "",
+        "expect": "malformed"
+      }
+    ]
+  },
+  "convergence": {
+    "recoveryKey": "sf1_AQgPFh0kKzI5QEdOVVxjanF4f4aNlJuiqbC3vsXM09o",
+    "cases": [
+      {
+        "name": "newer-wins",
+        "why": "The event with the greater HLC replaces the row.",
+        "events": [
+          {
+            "eventId": "00mjuohsrs-0000-devA",
+            "deviceId": "devA",
+            "payload": {
+              "schemaVersion": 1,
+              "table": "todo",
+              "op": "upsert",
+              "rowId": "newer-wins",
+              "hlc": "00mjuohsrs-0000-devA",
+              "value": {
+                "id": "newer-wins",
+                "title": "older",
+                "done": 0,
+                "createdAt": "2026-01-01T00:00:00.000Z",
+                "updatedAt": "00mjuohsrs-0000-devA",
+                "isDeleted": 0
+              }
+            }
+          },
+          {
+            "eventId": "00mjuohtjk-0000-devB",
+            "deviceId": "devB",
+            "payload": {
+              "schemaVersion": 1,
+              "table": "todo",
+              "op": "upsert",
+              "rowId": "newer-wins",
+              "hlc": "00mjuohtjk-0000-devB",
+              "value": {
+                "id": "newer-wins",
+                "title": "newer",
+                "done": 1,
+                "createdAt": "2026-01-01T00:00:00.000Z",
+                "updatedAt": "00mjuohtjk-0000-devB",
+                "isDeleted": 0
+              }
+            }
+          }
+        ],
+        "rows": [
+          {
+            "id": "newer-wins",
+            "title": "newer",
+            "done": 1,
+            "isDeleted": 0,
+            "updatedAt": "00mjuohtjk-0000-devB"
+          }
+        ],
+        "deferred": [],
+        "retainedByTypeScript": []
+      },
+      {
+        "name": "late-older-loses",
+        "why": "Arrival order is not version order: an older event that arrives last must not overwrite a newer row.",
+        "events": [
+          {
+            "eventId": "00mjuoj3u8-0000-devB",
+            "deviceId": "devB",
+            "payload": {
+              "schemaVersion": 1,
+              "table": "todo",
+              "op": "upsert",
+              "rowId": "late-older-loses",
+              "hlc": "00mjuoj3u8-0000-devB",
+              "value": {
+                "id": "late-older-loses",
+                "title": "newer",
+                "done": 1,
+                "createdAt": "2026-01-01T00:00:00.000Z",
+                "updatedAt": "00mjuoj3u8-0000-devB",
+                "isDeleted": 0
+              }
+            }
+          },
+          {
+            "eventId": "00mjuoj32g-0000-devA",
+            "deviceId": "devA",
+            "payload": {
+              "schemaVersion": 1,
+              "table": "todo",
+              "op": "upsert",
+              "rowId": "late-older-loses",
+              "hlc": "00mjuoj32g-0000-devA",
+              "value": {
+                "id": "late-older-loses",
+                "title": "older",
+                "done": 0,
+                "createdAt": "2026-01-01T00:00:00.000Z",
+                "updatedAt": "00mjuoj32g-0000-devA",
+                "isDeleted": 0
+              }
+            }
+          }
+        ],
+        "rows": [
+          {
+            "id": "late-older-loses",
+            "title": "newer",
+            "done": 1,
+            "isDeleted": 0,
+            "updatedAt": "00mjuoj3u8-0000-devB"
+          }
+        ],
+        "deferred": [],
+        "retainedByTypeScript": []
+      },
+      {
+        "name": "counter-tiebreak",
+        "why": "Within one millisecond the counter decides.",
+        "events": [
+          {
+            "eventId": "00mjuokdd4-0002-devA",
+            "deviceId": "devA",
+            "payload": {
+              "schemaVersion": 1,
+              "table": "todo",
+              "op": "upsert",
+              "rowId": "counter-tiebreak",
+              "hlc": "00mjuokdd4-0002-devA",
+              "value": {
+                "id": "counter-tiebreak",
+                "title": "counter 2",
+                "done": 0,
+                "createdAt": "2026-01-01T00:00:00.000Z",
+                "updatedAt": "00mjuokdd4-0002-devA",
+                "isDeleted": 0
+              }
+            }
+          },
+          {
+            "eventId": "00mjuokdd4-0001-devA",
+            "deviceId": "devA",
+            "payload": {
+              "schemaVersion": 1,
+              "table": "todo",
+              "op": "upsert",
+              "rowId": "counter-tiebreak",
+              "hlc": "00mjuokdd4-0001-devA",
+              "value": {
+                "id": "counter-tiebreak",
+                "title": "counter 1",
+                "done": 0,
+                "createdAt": "2026-01-01T00:00:00.000Z",
+                "updatedAt": "00mjuokdd4-0001-devA",
+                "isDeleted": 0
+              }
+            }
+          }
+        ],
+        "rows": [
+          {
+            "id": "counter-tiebreak",
+            "title": "counter 2",
+            "done": 0,
+            "isDeleted": 0,
+            "updatedAt": "00mjuokdd4-0002-devA"
+          }
+        ],
+        "deferred": [],
+        "retainedByTypeScript": []
+      },
+      {
+        "name": "device-tiebreak",
+        "why": "A full tie falls to the device id, compared by code unit: 'a' (0x61) sorts above 'Z' (0x5A).",
+        "events": [
+          {
+            "eventId": "00mjuolnns-0000-amy",
+            "deviceId": "amy",
+            "payload": {
+              "schemaVersion": 1,
+              "table": "todo",
+              "op": "upsert",
+              "rowId": "device-tiebreak",
+              "hlc": "00mjuolnns-0000-amy",
+              "value": {
+                "id": "device-tiebreak",
+                "title": "from amy",
+                "done": 0,
+                "createdAt": "2026-01-01T00:00:00.000Z",
+                "updatedAt": "00mjuolnns-0000-amy",
+                "isDeleted": 0
+              }
+            }
+          },
+          {
+            "eventId": "00mjuolnns-0000-Zed",
+            "deviceId": "Zed",
+            "payload": {
+              "schemaVersion": 1,
+              "table": "todo",
+              "op": "upsert",
+              "rowId": "device-tiebreak",
+              "hlc": "00mjuolnns-0000-Zed",
+              "value": {
+                "id": "device-tiebreak",
+                "title": "from Zed",
+                "done": 0,
+                "createdAt": "2026-01-01T00:00:00.000Z",
+                "updatedAt": "00mjuolnns-0000-Zed",
+                "isDeleted": 0
+              }
+            }
+          }
+        ],
+        "rows": [
+          {
+            "id": "device-tiebreak",
+            "title": "from amy",
+            "done": 0,
+            "isDeleted": 0,
+            "updatedAt": "00mjuolnns-0000-amy"
+          }
+        ],
+        "deferred": [],
+        "retainedByTypeScript": []
+      },
+      {
+        "name": "whole-row-replace",
+        "why": "Last write wins per row, not per column: the winner's stale `done` replaces A's edit too.",
+        "events": [
+          {
+            "eventId": "00mjuomxyg-0000-devA",
+            "deviceId": "devA",
+            "payload": {
+              "schemaVersion": 1,
+              "table": "todo",
+              "op": "upsert",
+              "rowId": "whole-row-replace",
+              "hlc": "00mjuomxyg-0000-devA",
+              "value": {
+                "id": "whole-row-replace",
+                "title": "A set the title",
+                "done": 1,
+                "createdAt": "2026-01-01T00:00:00.000Z",
+                "updatedAt": "00mjuomxyg-0000-devA",
+                "isDeleted": 0
+              }
+            }
+          },
+          {
+            "eventId": "00mjuomyq8-0000-devB",
+            "deviceId": "devB",
+            "payload": {
+              "schemaVersion": 1,
+              "table": "todo",
+              "op": "upsert",
+              "rowId": "whole-row-replace",
+              "hlc": "00mjuomyq8-0000-devB",
+              "value": {
+                "id": "whole-row-replace",
+                "title": "B never saw A",
+                "done": 0,
+                "createdAt": "2026-01-01T00:00:00.000Z",
+                "updatedAt": "00mjuomyq8-0000-devB",
+                "isDeleted": 0
+              }
+            }
+          }
+        ],
+        "rows": [
+          {
+            "id": "whole-row-replace",
+            "title": "B never saw A",
+            "done": 0,
+            "isDeleted": 0,
+            "updatedAt": "00mjuomyq8-0000-devB"
+          }
+        ],
+        "deferred": [],
+        "retainedByTypeScript": []
+      },
+      {
+        "name": "redelivery",
+        "why": "An event id is its own version, so receiving it again changes nothing.",
+        "events": [
+          {
+            "eventId": "00mjuoo894-0000-devA",
+            "deviceId": "devA",
+            "payload": {
+              "schemaVersion": 1,
+              "table": "todo",
+              "op": "upsert",
+              "rowId": "redelivery",
+              "hlc": "00mjuoo894-0000-devA",
+              "value": {
+                "id": "redelivery",
+                "title": "delivered twice",
+                "done": 0,
+                "createdAt": "2026-01-01T00:00:00.000Z",
+                "updatedAt": "00mjuoo894-0000-devA",
+                "isDeleted": 0
+              }
+            }
+          },
+          {
+            "eventId": "00mjuoo894-0000-devA",
+            "deviceId": "devA",
+            "payload": {
+              "schemaVersion": 1,
+              "table": "todo",
+              "op": "upsert",
+              "rowId": "redelivery",
+              "hlc": "00mjuoo894-0000-devA",
+              "value": {
+                "id": "redelivery",
+                "title": "delivered twice",
+                "done": 0,
+                "createdAt": "2026-01-01T00:00:00.000Z",
+                "updatedAt": "00mjuoo894-0000-devA",
+                "isDeleted": 0
+              }
+            }
+          }
+        ],
+        "rows": [
+          {
+            "id": "redelivery",
+            "title": "delivered twice",
+            "done": 0,
+            "isDeleted": 0,
+            "updatedAt": "00mjuoo894-0000-devA"
+          }
+        ],
+        "deferred": [],
+        "retainedByTypeScript": []
+      },
+      {
+        "name": "tombstone-wins",
+        "why": "A delete is an ordinary newer row with isDeleted = 1.",
+        "events": [
+          {
+            "eventId": "00mjuopijs-0000-devA",
+            "deviceId": "devA",
+            "payload": {
+              "schemaVersion": 1,
+              "table": "todo",
+              "op": "upsert",
+              "rowId": "tombstone-wins",
+              "hlc": "00mjuopijs-0000-devA",
+              "value": {
+                "id": "tombstone-wins",
+                "title": "alive",
+                "done": 0,
+                "createdAt": "2026-01-01T00:00:00.000Z",
+                "updatedAt": "00mjuopijs-0000-devA",
+                "isDeleted": 0
+              }
+            }
+          },
+          {
+            "eventId": "00mjuopjbk-0000-devB",
+            "deviceId": "devB",
+            "payload": {
+              "schemaVersion": 1,
+              "table": "todo",
+              "op": "upsert",
+              "rowId": "tombstone-wins",
+              "hlc": "00mjuopjbk-0000-devB",
+              "value": {
+                "id": "tombstone-wins",
+                "title": "alive",
+                "done": 0,
+                "createdAt": "2026-01-01T00:00:00.000Z",
+                "updatedAt": "00mjuopjbk-0000-devB",
+                "isDeleted": 1
+              }
+            }
+          }
+        ],
+        "rows": [
+          {
+            "id": "tombstone-wins",
+            "title": "alive",
+            "done": 0,
+            "isDeleted": 1,
+            "updatedAt": "00mjuopjbk-0000-devB"
+          }
+        ],
+        "deferred": [],
+        "retainedByTypeScript": []
+      },
+      {
+        "name": "late-tombstone-loses",
+        "why": "A delete older than the row it meets loses like any other older event.",
+        "events": [
+          {
+            "eventId": "00mjuoqtm8-0000-devB",
+            "deviceId": "devB",
+            "payload": {
+              "schemaVersion": 1,
+              "table": "todo",
+              "op": "upsert",
+              "rowId": "late-tombstone-loses",
+              "hlc": "00mjuoqtm8-0000-devB",
+              "value": {
+                "id": "late-tombstone-loses",
+                "title": "edited after the delete",
+                "done": 0,
+                "createdAt": "2026-01-01T00:00:00.000Z",
+                "updatedAt": "00mjuoqtm8-0000-devB",
+                "isDeleted": 0
+              }
+            }
+          },
+          {
+            "eventId": "00mjuoqsug-0000-devA",
+            "deviceId": "devA",
+            "payload": {
+              "schemaVersion": 1,
+              "table": "todo",
+              "op": "upsert",
+              "rowId": "late-tombstone-loses",
+              "hlc": "00mjuoqsug-0000-devA",
+              "value": {
+                "id": "late-tombstone-loses",
+                "title": "before",
+                "done": 0,
+                "createdAt": "2026-01-01T00:00:00.000Z",
+                "updatedAt": "00mjuoqsug-0000-devA",
+                "isDeleted": 1
+              }
+            }
+          }
+        ],
+        "rows": [
+          {
+            "id": "late-tombstone-loses",
+            "title": "edited after the delete",
+            "done": 0,
+            "isDeleted": 0,
+            "updatedAt": "00mjuoqtm8-0000-devB"
+          }
+        ],
+        "deferred": [],
+        "retainedByTypeScript": []
+      },
+      {
+        "name": "edit-restores",
+        "why": "A newer live row replaces a tombstone: deletes are not sticky.",
+        "events": [
+          {
+            "eventId": "00mjuos354-0000-devA",
+            "deviceId": "devA",
+            "payload": {
+              "schemaVersion": 1,
+              "table": "todo",
+              "op": "upsert",
+              "rowId": "edit-restores",
+              "hlc": "00mjuos354-0000-devA",
+              "value": {
+                "id": "edit-restores",
+                "title": "deleted",
+                "done": 0,
+                "createdAt": "2026-01-01T00:00:00.000Z",
+                "updatedAt": "00mjuos354-0000-devA",
+                "isDeleted": 1
+              }
+            }
+          },
+          {
+            "eventId": "00mjuos3ww-0000-devB",
+            "deviceId": "devB",
+            "payload": {
+              "schemaVersion": 1,
+              "table": "todo",
+              "op": "upsert",
+              "rowId": "edit-restores",
+              "hlc": "00mjuos3ww-0000-devB",
+              "value": {
+                "id": "edit-restores",
+                "title": "restored",
+                "done": 0,
+                "createdAt": "2026-01-01T00:00:00.000Z",
+                "updatedAt": "00mjuos3ww-0000-devB",
+                "isDeleted": 0
+              }
+            }
+          }
+        ],
+        "rows": [
+          {
+            "id": "edit-restores",
+            "title": "restored",
+            "done": 0,
+            "isDeleted": 0,
+            "updatedAt": "00mjuos3ww-0000-devB"
+          }
+        ],
+        "deferred": [],
+        "retainedByTypeScript": []
+      },
+      {
+        "name": "unknown-column",
+        "why": "A column a newer app added does not block the row: every engine applies the columns it knows. TypeScript also keeps the event so an upgrade can fill the column in; Swift and Kotlin drop it.",
+        "events": [
+          {
+            "eventId": "00mjuotdfs-0000-devA",
+            "deviceId": "devA",
+            "payload": {
+              "schemaVersion": 1,
+              "table": "todo",
+              "op": "upsert",
+              "rowId": "unknown-column",
+              "hlc": "00mjuotdfs-0000-devA",
+              "value": {
+                "id": "unknown-column",
+                "title": "has a column this build lacks",
+                "done": 0,
+                "createdAt": "2026-01-01T00:00:00.000Z",
+                "updatedAt": "00mjuotdfs-0000-devA",
+                "isDeleted": 0,
+                "priority": 3
+              }
+            }
+          }
+        ],
+        "rows": [
+          {
+            "id": "unknown-column",
+            "title": "has a column this build lacks",
+            "done": 0,
+            "isDeleted": 0,
+            "updatedAt": "00mjuotdfs-0000-devA"
+          }
+        ],
+        "deferred": [],
+        "retainedByTypeScript": [
+          "00mjuotdfs-0000-devA"
+        ]
+      },
+      {
+        "name": "unknown-table",
+        "why": "A table this build does not declare is retained for the upgrade that adds it.",
+        "events": [
+          {
+            "eventId": "00mjuounqg-0000-devA",
+            "deviceId": "devA",
+            "payload": {
+              "schemaVersion": 1,
+              "table": "label",
+              "op": "upsert",
+              "rowId": "unknown-table",
+              "hlc": "00mjuounqg-0000-devA",
+              "value": {
+                "id": "unknown-table",
+                "name": "x",
+                "createdAt": "2026-01-01T00:00:00.000Z",
+                "updatedAt": "00mjuounqg-0000-devA",
+                "isDeleted": 0
+              }
+            }
+          }
+        ],
+        "rows": [],
+        "deferred": [
+          "00mjuounqg-0000-devA"
+        ],
+        "retainedByTypeScript": []
+      },
+      {
+        "name": "future-schema-version",
+        "why": "A payload version above the app's own is retained unread: its fields may mean something else.",
+        "events": [
+          {
+            "eventId": "00mjuovy14-0000-devA",
+            "deviceId": "devA",
+            "payload": {
+              "schemaVersion": 2,
+              "table": "todo",
+              "op": "upsert",
+              "rowId": "future-schema-version",
+              "hlc": "00mjuovy14-0000-devA",
+              "value": {
+                "id": "future-schema-version",
+                "title": "written by a newer app",
+                "done": 0,
+                "createdAt": "2026-01-01T00:00:00.000Z",
+                "updatedAt": "00mjuovy14-0000-devA",
+                "isDeleted": 0
+              }
+            }
+          }
+        ],
+        "rows": [],
+        "deferred": [
+          "00mjuovy14-0000-devA"
+        ],
+        "retainedByTypeScript": []
+      },
+      {
+        "name": "future-clock",
+        "why": "A stamp beyond the drift bound is retained until wall time catches up; applying it would let one bad clock win every conflict.",
+        "events": [
+          {
+            "eventId": "02kmc0ao00-0000-devA",
+            "deviceId": "devA",
+            "payload": {
+              "schemaVersion": 1,
+              "table": "todo",
+              "op": "upsert",
+              "rowId": "future-clock",
+              "hlc": "02kmc0ao00-0000-devA",
+              "value": {
+                "id": "future-clock",
+                "title": "from the year 2200",
+                "done": 0,
+                "createdAt": "2026-01-01T00:00:00.000Z",
+                "updatedAt": "02kmc0ao00-0000-devA",
+                "isDeleted": 0
+              }
+            }
+          }
+        ],
+        "rows": [],
+        "deferred": [
+          "02kmc0ao00-0000-devA"
+        ],
+        "retainedByTypeScript": []
+      },
+      {
+        "name": "unwritable-value",
+        "why": "A value the column's type refuses is retained, never dropped: it is the owner's authenticated data.",
+        "events": [
+          {
+            "eventId": "00mjuoyimg-0000-devA",
+            "deviceId": "devA",
+            "payload": {
+              "schemaVersion": 1,
+              "table": "todo",
+              "op": "upsert",
+              "rowId": "unwritable-value",
+              "hlc": "00mjuoyimg-0000-devA",
+              "value": {
+                "id": "unwritable-value",
+                "title": "",
+                "done": 0,
+                "createdAt": "2026-01-01T00:00:00.000Z",
+                "updatedAt": "00mjuoyimg-0000-devA",
+                "isDeleted": 0
+              }
+            }
+          }
+        ],
+        "rows": [],
+        "deferred": [
+          "00mjuoyimg-0000-devA"
+        ],
+        "retainedByTypeScript": []
+      },
+      {
+        "name": "mismatched-stamp",
+        "why": "The envelope's event id is the version the relay compacts by. A payload claiming another one is discarded.",
+        "events": [
+          {
+            "eventId": "00mjuoztow-0000-devA",
+            "deviceId": "devA",
+            "payload": {
+              "schemaVersion": 1,
+              "table": "todo",
+              "op": "upsert",
+              "rowId": "mismatched-stamp",
+              "hlc": "00mjuozsx4-0000-devA",
+              "value": {
+                "id": "mismatched-stamp",
+                "title": "payload disagrees with its envelope",
+                "done": 0,
+                "createdAt": "2026-01-01T00:00:00.000Z",
+                "updatedAt": "00mjuozsx4-0000-devA",
+                "isDeleted": 0
+              }
+            }
+          }
+        ],
+        "rows": [],
+        "deferred": [],
+        "retainedByTypeScript": []
+      },
+      {
+        "name": "malformed-stamp",
+        "why": "A stamp that is not an HLC cannot be ordered, so the event is discarded.",
+        "events": [
+          {
+            "eventId": "2026-01-01T00:00:00.000Z",
+            "deviceId": "devA",
+            "payload": {
+              "schemaVersion": 1,
+              "table": "todo",
+              "op": "upsert",
+              "rowId": "malformed-stamp",
+              "hlc": "2026-01-01T00:00:00.000Z",
+              "value": {
+                "id": "malformed-stamp",
+                "title": "stamped with a date, not an HLC",
+                "done": 0,
+                "createdAt": "2026-01-01T00:00:00.000Z",
+                "updatedAt": "2026-01-01T00:00:00.000Z",
+                "isDeleted": 0
+              }
+            }
+          }
+        ],
+        "rows": [],
+        "deferred": [],
+        "retainedByTypeScript": []
+      }
+    ],
+    "envelopes": [
+      {
+        "version": 1,
+        "ownerId": "I-2MUWBxalVfAPAltVoveA",
+        "eventId": "00mjuohsrs-0000-devA",
+        "deviceId": "devA",
+        "createdAt": "2026-01-01T00:00:00.000Z",
+        "streamId": "YCwsIsAXd-Kjf2L4YRvBld",
+        "nonce": "wAAAAAAAAAAAAAAA",
+        "ciphertext": "RY9nLqq9iYgBZ5aR5DkxIhoVLUnkwpcJsJIJda8GLe4lOoxAGPyqlNpARVuHAiIfaGtgK039sU5UhqKhyxpTo3NLvpwcSgnrysMVCezrW4qT8kXMl68JIo_M8HI2IY55t5ofGSdEnd8LnhQmOJFn0PRd0Jxfc-Z54jrrVXDmPdNJF_nIS12k9OE3FTDgRgm41fEDc82Yrl7OXCKexjRaVnvzZgFG1Az2c2AzqA32d1n9FxdMQBaRs3J4JBzGHMeqBjzEOxAWSs6VT6Pbjr2zzQDneFxT2GRECSOdmuu1WXQ5sTY9Lbaw8k_uHRDAK7sL-LeRQeDhU7H68N2mTJaw"
+      },
+      {
+        "version": 1,
+        "ownerId": "I-2MUWBxalVfAPAltVoveA",
+        "eventId": "00mjuohtjk-0000-devB",
+        "deviceId": "devB",
+        "createdAt": "2026-01-01T00:00:00.000Z",
+        "streamId": "YCwsIsAXd-Kjf2L4YRvBld",
+        "nonce": "wAAAAAAAAAAAAAAB",
+        "ciphertext": "MEBu49l-s-rCeb26j-7_CrNE8xJVskQCqWUpwOf30O3hcIza-egstEFsMegm26LqnRLH3u5yMaa9Nql5coErMWhp7WvgT5NQl7CAl95raeEVpkTysB_RxppaNoPhmYHQKGs7r1tL6a5-Y_p9brCeY3-TvjtHE0nv_OaUUcsgHv7JK4Omk6u2Us6trMl5e-PCKtlAiCvVjlKPUTOX55HaRTzNYRgIUFvNk1qWteFjXKnnOPnI6ujAwhMx0EtKI55Jrr-ygluzXmBU1PPGqKmvZlnB3LLbFi5NA_3aPaNq4CdhCV1a4wouzm9pQKjfVmDQKaRBBTeRuVXQqVhufN3k"
+      },
+      {
+        "version": 1,
+        "ownerId": "I-2MUWBxalVfAPAltVoveA",
+        "eventId": "00mjuoj3u8-0000-devB",
+        "deviceId": "devB",
+        "createdAt": "2026-01-01T00:00:00.000Z",
+        "streamId": "0OQXrMzHypRe7yYSpa1T2G",
+        "nonce": "wAAAAAAAAAAAAAAC",
+        "ciphertext": "Y8W0B6ooWgxo3so672exFjfgGlepnxS12l6ACz8kESFTqMsL5gnypjnBDkpDaquFG_YRlHZa1BTqHKVrrMIVJhWNO6Rk3aKhuA4x3lQwnrLowME1PRWbs_JsdgqhYqr-_yvJe4UjmX9A_wM1N8wFXtzAcNIc1ViDuzf0iD1eVv-qLnLtWxiK9QWn7kQCQQNDu_O4khmgV-1hG9Vc3l-PXC6X08-P-P6IyikXn3kHsMPaNXXBUxFpCvdy9Qzaf5-T23c7_KAP-SOUxX-3Q8fAdiL0ha6rGfpWKEV17R6mCGL8lve6ORvZNtFZa2Gommkipeozs4u16Y7bxtycZA-X4Mg_I6YP3oxAag8H"
+      },
+      {
+        "version": 1,
+        "ownerId": "I-2MUWBxalVfAPAltVoveA",
+        "eventId": "00mjuoj32g-0000-devA",
+        "deviceId": "devA",
+        "createdAt": "2026-01-01T00:00:00.000Z",
+        "streamId": "0OQXrMzHypRe7yYSpa1T2G",
+        "nonce": "wAAAAAAAAAAAAAAD",
+        "ciphertext": "xtwTcujUzucrxlmipbJtvmFCfg4KmnJ-Tabs8YiZDK0OWtAJvhdmgDSCorhONXj1Fd1NIrRMiMoPHS1Xy-Geo_If_Qv_OTPdn2DkG6Hsq_9ZVGZgSC7gATy4-nOuS4khU84RTTk3bwP-CDFvFQqG5Kdu4ZqIwu7kdFoju_IenIcaS1jVpxK9T2xpiXGD57buVp7zpkWfW7RGUjIzHXvxMKYnwMVllb1m7-v1ctf5_vJsl71I3Bt2RL6zDo0uWRrM9m7gMr9YDVGZPiyCTNHRMwevMR2EYwBStA9EvaN87llWH0SdoENvXTJAyomGPf8ZrkfyZYP5dh879OWh3wmKzIj0ius_YxadJt_4"
+      },
+      {
+        "version": 1,
+        "ownerId": "I-2MUWBxalVfAPAltVoveA",
+        "eventId": "00mjuokdd4-0002-devA",
+        "deviceId": "devA",
+        "createdAt": "2026-01-01T00:00:00.000Z",
+        "streamId": "RGxEWDW94RxqnHrzeeK3U2",
+        "nonce": "wAAAAAAAAAAAAAAE",
+        "ciphertext": "_9kk5f_kVSo-jkI6Y3uafhoBJYevTG8hdB3Y4WVORU5jjjHsXYpJc3EpmddzOwUCl6y9ABxpDzS_MwdvCCyMOesvfZG5JJZnuBHcG-q5eb6UXJonIXhO-JwDaflTv3unbIK8diM5YJtTdxRyzOHY5zgd8xszXz4rqKC9Y-CqnYL3TchMyfRYzAMcvObyCSDp0Q-3traFLcQPcTTEUAyfFy3K-SfAhPeF3HkYGoJU0aYgwnrtDSLrcqHYb-42AnPLkfBWQF-osFrwn-x0AKtFO4qiBcW-6X19lSceJlO-h6Fj2VDX5C3vjHZAunezYCX00FtHYDVhSsqrUje2QrwjH8ya2elu9Ik0IGNxD9Lc0Q"
+      },
+      {
+        "version": 1,
+        "ownerId": "I-2MUWBxalVfAPAltVoveA",
+        "eventId": "00mjuokdd4-0001-devA",
+        "deviceId": "devA",
+        "createdAt": "2026-01-01T00:00:00.000Z",
+        "streamId": "RGxEWDW94RxqnHrzeeK3U2",
+        "nonce": "wAAAAAAAAAAAAAAF",
+        "ciphertext": "ZAq8rfLpmQHYcsR5lsi3VgbEUCmofkQw95yWFWa9oBQgHE24G8YTDON2QZ0yJugZke9OCkfbWbPbrMXrgzktm_TDdG4qZEenIWycnJZwadJVNHYtSa-9lyfCP_SMDfgb7VL7SNtoZjVTt1ZMgzlbrfsaBqHE_SeoyTBoUBfZDm9ohbv7n5rcMSdXopGsICTTRy7BrpU0xzpGsNFrRAAUmgg69HUGV-_0uLbLKxFmPzemIOF3hmiD_Dzqr95HQOWcgP9KGykR5BTCtVlhx_C_QlP2I9eRkX74pt_T5P0JZwfb9RMN4xNrSZZnKhMrZMr5-rB8sM9sNUj2NexNEuE8f1vtBWiWDXJatP4-iuhw2Q"
+      },
+      {
+        "version": 1,
+        "ownerId": "I-2MUWBxalVfAPAltVoveA",
+        "eventId": "00mjuolnns-0000-amy",
+        "deviceId": "amy",
+        "createdAt": "2026-01-01T00:00:00.000Z",
+        "streamId": "rZsMvs1pnk13atIbGEzTaG",
+        "nonce": "wAAAAAAAAAAAAAAG",
+        "ciphertext": "6gpDsxCp35GxjrqT4nMkHeGknfEdYVl-cQXmVE4gZKXb49ZLtImdUTPCILSeJ4rKz56Bq-S_tcIqMWLubi1RzztqU05CaR32TVzPFSLzz1y7c1HDaV1tZcP1i-lOq9veUAvAuQ94a2UZUWReGMlVGUzAlTs4BJ5_RdZXUmNCy9WU7UgqeTJ37T5QqaU2JdNkBmFkfb0B3s6U1YC__OlPH-E9HPqgLM_LEE6wya82fz0ZqMiMUm5JGfyko3EKscqDKQmNT1IuYpF82QTCVxXDKu_jvKl93O59Z56c4tmjSl68zVsInop04XZFKJKRS00dmRz9zdpmFj0pLmmk2XTx6m-Jl5uk2Q5BGAI"
+      },
+      {
+        "version": 1,
+        "ownerId": "I-2MUWBxalVfAPAltVoveA",
+        "eventId": "00mjuolnns-0000-Zed",
+        "deviceId": "Zed",
+        "createdAt": "2026-01-01T00:00:00.000Z",
+        "streamId": "rZsMvs1pnk13atIbGEzTaG",
+        "nonce": "wAAAAAAAAAAAAAAH",
+        "ciphertext": "ZMYPhOt-qgQGbUU6K2XdrYtNtkhWxNPG01qRTz5L7jZ_qWkSO7WbciMRmHZKnHVApF-iM9SxMlb96VoiU4skxDv6n_THjEp9VOEi_oxq7GYYy0mANPKEUsCNq-dVNh3CyvYa_gLPc38NWX9Rg8LLh-Co9kiRhbQqkicC-5MwzE6DGyzNeR2iFKxuoRKFB2veOuWfIsqWYauB4ch6oarYRjQigTLjFDDVag2cdH0PoVoS7JiCs0e1Dr7uRUeLFAawEWLhjvsSJjMEq0aaL6G2pVxQvST44_ZXhrbh0n2sfMqbcrjE9zACz3jIrbEzQQc20y0bez5D1hD0xgYv64uew7JiFrYD1uWauN8"
+      },
+      {
+        "version": 1,
+        "ownerId": "I-2MUWBxalVfAPAltVoveA",
+        "eventId": "00mjuomxyg-0000-devA",
+        "deviceId": "devA",
+        "createdAt": "2026-01-01T00:00:00.000Z",
+        "streamId": "uwy1wdf9KqYYgMMieRwVUz",
+        "nonce": "wAAAAAAAAAAAAAAI",
+        "ciphertext": "0T_xid06xYUVxfq6ylclshnwonh_7fYvSlGw3Q1pYslgNm3rrd1J3ET2twcCq-FRopr1FI-mIFs06nNXZymC1FN4yOezTYHlL7giae8gIWhx70wvGXxh5sIRv6cSrY1s2_jPBzBVSFVG1goLgJgHHjbQXNhu98CMgruS7FYzMjmlCV1IiRVgcO07JkGhnipE9r7JrQmQA2KHlUZ5Ub3L1-urRPMuDCgqfAji91ZX4IS4ROmEC0hZEDR5TFWxa7dT8jli2y9MA6Pd1J86a73V8EHRbpWfFz0yo9dZ3_NmIpsOn2xSaCmTTrZrKHVRmTgpQHvrj5bd9zaN0JBMEQvTmjbd4FcELdHS4Un3DdBY6O5tlruu-ra8"
+      },
+      {
+        "version": 1,
+        "ownerId": "I-2MUWBxalVfAPAltVoveA",
+        "eventId": "00mjuomyq8-0000-devB",
+        "deviceId": "devB",
+        "createdAt": "2026-01-01T00:00:00.000Z",
+        "streamId": "uwy1wdf9KqYYgMMieRwVUz",
+        "nonce": "wAAAAAAAAAAAAAAJ",
+        "ciphertext": "wH6OjBq2aARJX8VwUi6ipUlVRlt6uuuZn4C4BQVhFOvOiYc6WDH0KXnDg93U59pNdXiBkpo6cQUXZOJ9Ty7kAZFQ6dsPiLtCrFKy_XMaMHB1pIojlc7fodg5EDeFdxTHwVB15RkWyjIBtB__QwAqYxfarb91fz5FniKvg1fxkM8Q3UdUGptD86qlpipixz7A0JfC7U1Ap-FDbpcDp6RJTJQAYIYkIOKJF1BR-3ikleYjv4RwVwb5tFdSCy_RcZWo9yQZr_4W6VlP4BjOIglKXeiZszQyCBzQDsB5p8ULcDDbRHD8YK7wpY4PPLyw01936A9aZsA27c50MFLIAAgXKct4yNIODK9qiE-Q_rUyBI_2cteg1w"
+      },
+      {
+        "version": 1,
+        "ownerId": "I-2MUWBxalVfAPAltVoveA",
+        "eventId": "00mjuoo894-0000-devA",
+        "deviceId": "devA",
+        "createdAt": "2026-01-01T00:00:00.000Z",
+        "streamId": "ZgQ9ZlYaXbdCbbIApHyiPq",
+        "nonce": "wAAAAAAAAAAAAAAK",
+        "ciphertext": "Bqg65RzvpQdpiJYkFPFXvh551ZtEVu1QwsoouTJWcm9L7JaVlfm_QHSQ2jCY_V86Uu0U_MporU2nFztD9-tuXC8UDSkG_9aTjbbjcfSpBhObHPR_lxhNGbTaE490W4Z6MXkqk06Gg8q3ZRbGeX6QaF3UOrvUZavd0Z8KogvstxUEslAnGlMlgdsdJd0vajWehgaBLvYp8-G5U_V9DJCLxGOV_npmAuXR2C_I0VoLf8xiBMBkMskWg9dfrdsffKk_p6pxYhVRmzTx4YARAyqREbzdNDmhbtWk7LK9wuDiI3NPqWTCeKp_wKj2bZwWS5-asglvSmQWja7y6gQuyRB98jHQaNZ4I-6ZwA"
+      },
+      {
+        "version": 1,
+        "ownerId": "I-2MUWBxalVfAPAltVoveA",
+        "eventId": "00mjuoo894-0000-devA",
+        "deviceId": "devA",
+        "createdAt": "2026-01-01T00:00:00.000Z",
+        "streamId": "ZgQ9ZlYaXbdCbbIApHyiPq",
+        "nonce": "wAAAAAAAAAAAAAAL",
+        "ciphertext": "N9akjyAK23dTk4QWTn07QFoxTcWu_CVdx7rvDm7s8XO9hmvBccjlKGzHwhucL3st2tdnOP05O5fsCWaK3CA_iYPZ0Cry6rdF53Y2KybXhXnbKR3zmtuR0qEcIADgl49Pe7Xq9mE2ILkhzhEBaSgqHNKrbvLKjTLNjB9vteOKUao1vRI96m7GU_LJEKue8i7ysgdbJiM9PG1fU-8UdTRf7fyxc6imip1PouvmexJbOFD6QFh5_xi1xXwOfRxd4ZgRYqwKF-m4mkWhO5fB7ovrBT5iQhyDB1G6Dd5O3WahMf08HZuF9Z63u9wgk3bCFfw0byx68K20QLpNZETl_n_RcoHfKapBVQPYhQ"
+      },
+      {
+        "version": 1,
+        "ownerId": "I-2MUWBxalVfAPAltVoveA",
+        "eventId": "00mjuopijs-0000-devA",
+        "deviceId": "devA",
+        "createdAt": "2026-01-01T00:00:00.000Z",
+        "streamId": "E_xD3N4tCED1ubFq7iw8I2",
+        "nonce": "wAAAAAAAAAAAAAAM",
+        "ciphertext": "Gjo54zLVlHSeQUpBVt9p59pBnNuwiiXFxyDRhX__1KUreSZP_FZzkbWWZJLOW1Vkl4yFDuR2OHOgkfrhj_IpMw5rxB2NBSD962Mt53JRhjrTZuSfRRE2m2BX_MZx-UVXD25aI_c8e42uQOg9obUZuSuHXbq4wXMmujVbDGGwkYh06OSS7PrmoJcCtYTAzvhRH7eL4WsTAQFPvCuZ-omUA6QyesRvN3Jsap1KCloZ8TmUBeWUgD08fih6R_auhcHQn8XhllsY38basQkU_QIymYBzSg1rcvzhIDjTtyzF4nBUzfqqbaD3bYcszO3g_zcCvUNS85wonbu9gyqVqTPQex0rHFB8k9E"
+      },
+      {
+        "version": 1,
+        "ownerId": "I-2MUWBxalVfAPAltVoveA",
+        "eventId": "00mjuopjbk-0000-devB",
+        "deviceId": "devB",
+        "createdAt": "2026-01-01T00:00:00.000Z",
+        "streamId": "E_xD3N4tCED1ubFq7iw8I2",
+        "nonce": "wAAAAAAAAAAAAAAN",
+        "ciphertext": "e68XDuqwQna8zSxIoz3GHMLkKVFell65wHkKBBDlJSysREpOOj8GwI-of_aQ8chuO5qZpNyJajYmaRh_15fvqdZdQdYWCuqbzT1Um5qo3zUI3MQMVbyt6kcVG3MgzpSaAgJp18pg0Akr9KXspcP4Q08vZhieWD2YvZXNmSY6zpwhdXrywkI-DvpeJahDhG5q4G5AljzIYeKGIE1pooJmniwLuMnTQr-1Qd0oGRFiUeZO_FTPZDLxeaJkU9gL12laGJM2UAIyx0wjwOeHM_Vi4v8B-WKLHgEhO6WRb2YWN0lPA6GYNxkBNqHk0OwD6K7PJRz3etcfgjPjNNd7OnLymUWzRGixuhA"
+      },
+      {
+        "version": 1,
+        "ownerId": "I-2MUWBxalVfAPAltVoveA",
+        "eventId": "00mjuoqtm8-0000-devB",
+        "deviceId": "devB",
+        "createdAt": "2026-01-01T00:00:00.000Z",
+        "streamId": "NrqX9PT8rNtkW8vc2oO10q",
+        "nonce": "wAAAAAAAAAAAAAAO",
+        "ciphertext": "2iwL1i6oYH5aTlfdchBtAbJeJACgXYw_DnxpuUKG4i-0UN_e4Vqgwd3DsIAcjHAI7IIHdYYL98slTxa7_v0efQ4rc5OB-FMUX-av6DzS3b4MRofy47HYaNxeCfaCZAkpK465A6LZ4Azre--b6rITZmo9ho9VhVlRg40C0rwslnmoKeGTYhKnzs5jcdbwUEV7DoV73AQU8uNMvKpG1pMKWg83MQrf6uOphg_RcKhCB34mN-QknwaUNIS43HBzgIVUqJxIsqe9PI_AFVzWFjzq-FWXC9SR2_MVbjM3V0fmIsgDvWbZ39UKnNPeVh3gBOnFHXaidToBSByFcR_BpfqmrLnt3B3fvgcfTRBBJhzXBqcs3sjm7ft8jRWT1-Lu8Bj50Va88Yc"
+      },
+      {
+        "version": 1,
+        "ownerId": "I-2MUWBxalVfAPAltVoveA",
+        "eventId": "00mjuoqsug-0000-devA",
+        "deviceId": "devA",
+        "createdAt": "2026-01-01T00:00:00.000Z",
+        "streamId": "NrqX9PT8rNtkW8vc2oO10q",
+        "nonce": "wAAAAAAAAAAAAAAP",
+        "ciphertext": "VL6WEKxiNeEG-WeP2GTDicDJYQJhpUGiRrUg5-WslnktQ7muCp_QXkR_gwop4tTV8CnEV7nKIrFQ5KDDh3MZcTjCvdqUa5-7DlP_GryMRD0tlcjiAbPlxJ2xauS5KSfBIXECmDyo-3MjLM7XjWExtlrBl3yIMPdoAaAgpEmEs8w-838n4OxEkwUka8yO9OEg4XTBPMY_vpUEdgh0W1KzxrJw8qhWDyCKINI9thfKmyA399W1oA-lV0RyHBTwGCK4x3X787ewXa8WH8qZY5bwX7TLdYdaY5wvuXNQ8-EsCJlsHxc38lAXWE2LRCxBP4MGCMkgJ-NzIPYuFxus7Y8qVkgSZT7YvsCsX8Kj0CspGoAwPLwO"
+      },
+      {
+        "version": 1,
+        "ownerId": "I-2MUWBxalVfAPAltVoveA",
+        "eventId": "00mjuos354-0000-devA",
+        "deviceId": "devA",
+        "createdAt": "2026-01-01T00:00:00.000Z",
+        "streamId": "GBcy2Gspk0yZuGR4JQSc9p",
+        "nonce": "wAAAAAAAAAAAAAAQ",
+        "ciphertext": "5CNYu6gcFG2QKiJTm7ma2QqfYvkXupazQ8ygpidmuJoKqzPKtdfoo-eBc8g2EbcaQ81KWlNeu4MDbTVXRJWH_nyvbbIl1uVvVT_pOM32vqAyf796pLz8uPnRgpx-Fe6FEFJL-G47bp6MTYz4Olfz0RavcmurI_yIAnAzTfMBsNlscglD3z_ktJ9Bt6B25hgJ3VniztZgGJB-LTAFrDe2mjdp7miZ6k5gw7ty__lnqtzTGkfvBGdQ8W2jwyiFcmOgm_plJ_B2kj1YX2ntUcyPo3HGI2O4S9XEaV6ENAd3omiu5xpOm_DstWai8ONtnabtbvfslhAuvVkirNkORop7_0f-ShXlAiM"
+      },
+      {
+        "version": 1,
+        "ownerId": "I-2MUWBxalVfAPAltVoveA",
+        "eventId": "00mjuos3ww-0000-devB",
+        "deviceId": "devB",
+        "createdAt": "2026-01-01T00:00:00.000Z",
+        "streamId": "GBcy2Gspk0yZuGR4JQSc9p",
+        "nonce": "wAAAAAAAAAAAAAAR",
+        "ciphertext": "j8WEt8yl5uUPVWHrvwcRKmzd9uZOwZI8aWB0YOY8YkvEk4ZZgEnSG5gCArOSktxPt4kCy1EAVIzTSGdK6Qg82hLCkHh5ta_iX-RUMg06T0-8Pfj0Ctn1f0zXXCGcWgF3IYukCx290wcbfEMB_BaWQh9_0XHQIrRy5UM1Cg_1omOt1uV6IU28FPAif7ey9mukws1-eiJ_Q3nFojsLGFFsvkOYUhtCg-zUOf1Oaoq3Jam3wLwhs7GxbuzyvvXGUosV_N5p9_Ioz-UDxx8ZlqbV9TN8A2qaDWtAEHpooIkH1UFcLT3J0lPmPUCT-8ejN-nKzxUqMzeLq0hw1mZ0QQsSc-XIX7sxxNSl"
+      },
+      {
+        "version": 1,
+        "ownerId": "I-2MUWBxalVfAPAltVoveA",
+        "eventId": "00mjuotdfs-0000-devA",
+        "deviceId": "devA",
+        "createdAt": "2026-01-01T00:00:00.000Z",
+        "streamId": "1wWvq9ysvWjLlgDyPKL5s2",
+        "nonce": "wAAAAAAAAAAAAAAS",
+        "ciphertext": "AGec0HGtdjMcYhv7zpkGYDnYSkVJPPg26FlySCHNh_K7aCwesReCt4ZS2Aq7quh6fEJdHKgL-QslV6EtTExic_l01eX20bbe2YPR9yBGQCmEMrezkh-1Qv5fsBZ3OlhFEFCW4xS7RtMkxZnR1cqDIq1zQWMgP5zcumO_ME7-SED5SvIQd0okOpTVvBmKDNS9CGYFEqq9JLcziYbE2mtjKq3KbIdV3GcvtDfEE6Ix6UEl_AmVCG_sReKFHaqjXNCtU7IEV4MsP6rBPqpp96E7bKH_7oatwq1Bx6-6sKc49Z6lS6lhs4EJeVHEBdFSGqxxjVUC-0BY5fCZ_gaCj3RxeDbZJbjxqrHwsnHDP1AdnPEB2Nrcql479EMvhK5SRqShJiBjByjNmC68l29S"
+      },
+      {
+        "version": 1,
+        "ownerId": "I-2MUWBxalVfAPAltVoveA",
+        "eventId": "00mjuounqg-0000-devA",
+        "deviceId": "devA",
+        "createdAt": "2026-01-01T00:00:00.000Z",
+        "streamId": "JovON-BQigW79Wrpd7fGsS",
+        "nonce": "wAAAAAAAAAAAAAAT",
+        "ciphertext": "7HTUC_adlJcMYaLrR_Z0ilK4t42JX8YlLL9GPWVoRas5F0JemmkhTStd7GhZVm79Qwho85ElKhLntbB5kAjlTU8YSqVj4mtLuyTY5oXeacRhapaIAeK2QDe2CHClYfU83cUNCL9cgz_ECNdfVJDRf-hrTUzdPNXy01Jwe4VPHHBdYfBMlRLteB71Lmm5ofcXQYKWHKhzI_5IKXKMyyuOmFISetu6ZuT3Qs2csgwpg5eQD8OY06IVtXxuHycS5_fB1xetaPTZQjKMZalV7NO6tU9vL_6C65q4dF9xxOc8z4mJrZ2V_mi8JxrLPOp6H-93_UiiUn-M_0k"
+      },
+      {
+        "version": 1,
+        "ownerId": "I-2MUWBxalVfAPAltVoveA",
+        "eventId": "00mjuovy14-0000-devA",
+        "deviceId": "devA",
+        "createdAt": "2026-01-01T00:00:00.000Z",
+        "streamId": "e6wsbk2p_CKhrhqmRZlW8m",
+        "nonce": "wAAAAAAAAAAAAAAU",
+        "ciphertext": "kF_SGrGGANbX-Jm8RbEEjcDo2EAF1_0y7uExXyPektqsuO8WN-OTFjywiQxk5HhCAq9qFTgmE0gOa2E9XNAhkLZtk-VZUOuysef5UBQgBXAcmeK-tII8tK7q-FCYVQMQjlc2ezDXmG8xZRibv9udlMWnzXEQtPeN-HgYGNuqGLe7ChZHlsAv6cZj9OlaIB5-PmYewFwWCKHcaUDxtcP05oYaL7XexWez0XGb4W6FAJOMnvJ13mm3uzJMg7uLUZx3vrlOC-vpzCvNpIS6XmbjIuY-rX1rk3p9B46r0ZmQCON7Ygd8dHbxAl9rRtxYEqyNasINxhRj5-jxNIoIY-Y9j9uoeSBH7rrraN9bdoG03-GbjiV_slVen2sFnxr7YYdRmLuN0Nos"
+      },
+      {
+        "version": 1,
+        "ownerId": "I-2MUWBxalVfAPAltVoveA",
+        "eventId": "02kmc0ao00-0000-devA",
+        "deviceId": "devA",
+        "createdAt": "2026-01-01T00:00:00.000Z",
+        "streamId": "BoFc2SLJ1r6DWc1358273K",
+        "nonce": "wAAAAAAAAAAAAAAV",
+        "ciphertext": "zskgdHdr8wTl4qHqtqlJqMoOYO3LqXLIIwNFCj6JCKGMtIjEMaM5iCsczSHt3cyGW1S40SDaOwDivrAsUrg9_C5RVDXoaoNY4SOvmgDR2oW_FSyWAz3DNLe6lUIj7uqkD64BzXuMeKa4OQqr_GrXe9bFGSFRYHRQDAi3pgvZKxco-aThq2tFfKLMw5MM46Y2TWDjF2dDXMTczVx1uSkI-AGHbovWWG5CYZAX7rX1nAuK8HBlf1bpCyU1mjH5XSAl3Rhxpp221z0SqWw4jA__Bm2ckhRFwggfMbEJqWiRwMlhVsZL0ziS04PIU6V3qWh8tjMRPey580B5DGuquxPgynj1eHt_RisunJCn6eDBfj8"
+      },
+      {
+        "version": 1,
+        "ownerId": "I-2MUWBxalVfAPAltVoveA",
+        "eventId": "00mjuoyimg-0000-devA",
+        "deviceId": "devA",
+        "createdAt": "2026-01-01T00:00:00.000Z",
+        "streamId": "XBowcH1k34VU9FbzbHjNkR",
+        "nonce": "wAAAAAAAAAAAAAAW",
+        "ciphertext": "MWz2CFYejol4Ux-mokzANlUfHVfDsD4W5rfZbvXy2B7TrxSoZYDLkNqcplZRSHusPW6udi0FPeWp8lBgkfGd0G255zb59xDct07vS5b6zqpgzPDIfuWA7mKGVvyL3HwH_ysM2kHkH3LcrQnu1zvNXXIoPHuSaHg_eNHpFm1PokOPKLZuWFUtmDO58LOSzw88OXQPExCVjZQJFWIhs4uU-eedOK-jk-UHT8ECq4Wgl4BIxqS2j31niCAn5-UAhrba4pjMEnsysy0mWRhTZT1AmmIni-2PL_k7QpvoSXSu6vCqHea_EXpsQhKLBTZMv0phrNzP-Cla9gxvqMjsWDaV_G6ec4HlIg"
+      },
+      {
+        "version": 1,
+        "ownerId": "I-2MUWBxalVfAPAltVoveA",
+        "eventId": "00mjuoztow-0000-devA",
+        "deviceId": "devA",
+        "createdAt": "2026-01-01T00:00:00.000Z",
+        "streamId": "AcRNXO8ZgmL06TeCiaWb3P",
+        "nonce": "wAAAAAAAAAAAAAAX",
+        "ciphertext": "36ujwzymhgsdslujHb8UusQ3QBkIAlCcGaqtMLgS9xfNT5BvfzYYXoRzextZ9kLHf-p-z_qJackNrLAFzbZuZcnOMSLxBq7DPumsnmbq2FmPNlx_JQSjI1hub92MyqYpfzSQsIE-jNYUDWKM8DvcNmbZHjhVK6UcxV9aNXK-cabGUVTfAhEFO_8DmsUqUM9CGHNGyTJ5HevkBDWa7m-Fcpf52C8Z4v896RaInWceeIqDkj6tTZMmxieU7LySTIb4hZyvyZXs_X2TUXILcM7omDe7Au3KjfECais4HfUBkUojzefD1ACUQkRpsWxDxdc3Gusj3urWjqAGHaYELAKsSWfi0vkEzz5rlzdnquOo1pyYnSuhpRfTVuRt84NSjCRpWiDBoRdllhu2"
+      },
+      {
+        "version": 1,
+        "ownerId": "I-2MUWBxalVfAPAltVoveA",
+        "eventId": "2026-01-01T00:00:00.000Z",
+        "deviceId": "devA",
+        "createdAt": "2026-01-01T00:00:00.000Z",
+        "streamId": "cOK8qoZtOVxf83rQQA2rEL",
+        "nonce": "wAAAAAAAAAAAAAAY",
+        "ciphertext": "DFECaUWpRic74P7QBO7YIaNjWG6KDNbaW-nfPEjAXzarikUTElTnVxkyuEQEj9iyN6nRSAuRkXTZ1yE6tLWdK6kxzzaPQ26FPeHDRqvuHsE372fm5qLWQ7YcMO8kPiUCrLibr-4iF5IToCYLb0mE-wD7gWk1twplV6AV3qHuL6OLH8I4oJVFPA0U7vKOpnE-ClHM2ugci_YqBvlnFG5rqy16Xiu_Mo-jVR8R_Q07G7Gxu0Yfn60ANlglfcndiOeetL4IOahVWS7XslMzKbJgGsACOPPbqAvrcRf1PRAK7iSo_4HXE2kLoWNuXJuLIVo2dShoCZUwCWMEMVVi1NdDtixvn7II6NldjRq2mu8McV97N6A1rm4sOHJm-0Gss4CrwbDleHige9iKzCw"
+      }
+    ],
+    "expect": {
+      "rows": [
+        {
+          "id": "counter-tiebreak",
+          "title": "counter 2",
+          "done": 0,
+          "isDeleted": 0,
+          "updatedAt": "00mjuokdd4-0002-devA"
+        },
+        {
+          "id": "device-tiebreak",
+          "title": "from amy",
+          "done": 0,
+          "isDeleted": 0,
+          "updatedAt": "00mjuolnns-0000-amy"
+        },
+        {
+          "id": "edit-restores",
+          "title": "restored",
+          "done": 0,
+          "isDeleted": 0,
+          "updatedAt": "00mjuos3ww-0000-devB"
+        },
+        {
+          "id": "late-older-loses",
+          "title": "newer",
+          "done": 1,
+          "isDeleted": 0,
+          "updatedAt": "00mjuoj3u8-0000-devB"
+        },
+        {
+          "id": "late-tombstone-loses",
+          "title": "edited after the delete",
+          "done": 0,
+          "isDeleted": 0,
+          "updatedAt": "00mjuoqtm8-0000-devB"
+        },
+        {
+          "id": "newer-wins",
+          "title": "newer",
+          "done": 1,
+          "isDeleted": 0,
+          "updatedAt": "00mjuohtjk-0000-devB"
+        },
+        {
+          "id": "redelivery",
+          "title": "delivered twice",
+          "done": 0,
+          "isDeleted": 0,
+          "updatedAt": "00mjuoo894-0000-devA"
+        },
+        {
+          "id": "tombstone-wins",
+          "title": "alive",
+          "done": 0,
+          "isDeleted": 1,
+          "updatedAt": "00mjuopjbk-0000-devB"
+        },
+        {
+          "id": "unknown-column",
+          "title": "has a column this build lacks",
+          "done": 0,
+          "isDeleted": 0,
+          "updatedAt": "00mjuotdfs-0000-devA"
+        },
+        {
+          "id": "whole-row-replace",
+          "title": "B never saw A",
+          "done": 0,
+          "isDeleted": 0,
+          "updatedAt": "00mjuomyq8-0000-devB"
+        }
+      ],
+      "deferred": [
+        "00mjuounqg-0000-devA",
+        "00mjuovy14-0000-devA",
+        "00mjuoyimg-0000-devA",
+        "02kmc0ao00-0000-devA"
+      ],
+      "deferredTypeScript": [
+        "00mjuotdfs-0000-devA",
+        "00mjuounqg-0000-devA",
+        "00mjuovy14-0000-devA",
+        "00mjuoyimg-0000-devA",
+        "02kmc0ao00-0000-devA"
+      ]
+    }
+  }
 }
