@@ -964,6 +964,7 @@ export function createRelaySync(
   };
 
   const sync = (): Promise<void> => {
+    if (state.driver?.replica && !state.driver.replica.isWriter()) return Promise.resolve();
     // An identity-less engine cannot seal or authenticate; this also keeps a
     // queued pass from running after identity changes while the preceding
     // pass was in flight.

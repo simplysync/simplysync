@@ -245,7 +245,7 @@ export function createLifecycle(
       // schema is created first. Assignment + ensureSchema are synchronous
       // and adjacent, so no query can run against missing tables; writes
       // wait for `schemaReady`, set only once the identity is settled.
-      const sqlite = await deps.createSqliteDriver(config.name);
+      const sqlite = await deps.createSqliteDriver(config.name, { localReplica: true });
       state.driver = sqlite;
       store.ensureSchema();
       // A fresh device id every boot, never persisted. A persisted id is
