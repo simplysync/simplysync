@@ -298,7 +298,7 @@ describe("snapshot-backed sql.js", () => {
     await closeSqlJsDatabases(name);
   });
 
-  test("requires an exclusive browser writer lock by default", async () => {
+  test("keeps raw drivers exclusive without an engine to apply local events", async () => {
     const backing = new MemoryStore();
     const snapshots = createIndexedDbSnapshotStore({ store: backing });
     const createDriver = createSqlJsDriverFactory({

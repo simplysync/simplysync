@@ -1,3 +1,4 @@
+import { openTab, verifyTabs } from "./tabs";
 import { createIndexedDbKeyValueStore } from "../../src/indexed-db";
 import { createBrowserOwnerStore } from "../../src/owner";
 import { createEncryptedSecureStorage } from "../../src/secure-storage";
@@ -136,4 +137,4 @@ async function reopen() {
   return { rows: result.rows, title: result.title };
 }
 
-Object.assign(window, { acceptance: { seedAndInterrupt, interruption, reopen } });
+Object.assign(window, { acceptance: { openTab, verifyTabs, seedAndInterrupt, interruption, reopen } });
