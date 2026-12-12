@@ -432,9 +432,9 @@ describe.skipIf(!CLOUDFLARE)("cloudflare-only behaviour (not contract)", () => {
 // A machine without wrangler still runs the Go half; say so rather than
 // reporting a green suite that silently checked one implementation. In CI
 // RELAY_REQUIRE_CLOUDFLARE=1 makes the missing harness a failure instead.
-describe.skipIf(CLOUDFLARE)("cloudflare coverage", () => {
+if (!CLOUDFLARE) {
   test.skip("skipped: wrangler is not installed, so only Go was verified", () => {});
-});
+}
 
 // Both relays bound a pull page by bytes, not just event count (the count cap
 // alone lets one page reach hundreds of MiB at the per-event max and OOM a

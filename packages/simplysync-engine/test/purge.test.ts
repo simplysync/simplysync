@@ -38,6 +38,31 @@ describe("purgeDeleted (engine, no relays)", () => {
     return { engine, getDb: () => handle.db };
   }
 
+  for (const method of ["purgeDeleted", "purgeRows"] as const) {
+    test(`${method} updates cached tombstones and skips no-op notifications`, async () => {
+      const { engine } = makeEngine();
+      await engine.ready;
+      const created = engine.insert("todo", { title: "gone" });
+      if (!created.ok) throw new Error("insert failed");
+      const id = created.value.id;
+      engine.delete("todo", id);
+      const query = engine.createQuery(
+        (db) => db.selectFrom("todo").select("id").where("isDeleted", "=", 1),
+      );
+      const purge = () => method === "purgeDeleted"
+        ? engine.purgeDeleted({ olderThanMs: 0 })
+        : engine.purgeRows([{ table: "todo", id }]);
+      let notifications = 0;
+      const unsubscribe = engine.subscribeQuery(query)(() => notifications++);
+      expect(engine.getQueryRows(query)).toHaveLength(1);
+      expect(purge().purged).toBe(1);
+      expect(engine.getQueryRows(query)).toHaveLength(0);
+      expect(purge().purged).toBe(0);
+      expect(notifications).toBe(1);
+      unsubscribe();
+    });
+  }
+
   test("purges old tombstones, keeps live rows and recent tombstones", async () => {
     const { engine, getDb } = makeEngine();
     await engine.ready;

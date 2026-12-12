@@ -5,11 +5,39 @@
       "dependsOn": ["^build"],
       "outputs": ["dist/**"]
     },
-    "test": {
+    "@simplysync/todolist-web#build": {
       "dependsOn": ["^build"],
-      // Whether the relay conformance suite may skip the Cloudflare relay or
-      // must fail without it (apps/relay-conformance/test/conformance/adapters.ts).
-      "env": ["RELAY_REQUIRE_CLOUDFLARE"]
+      "outputs": ["dist/**"],
+      "inputs": ["$TURBO_DEFAULT$", "$TURBO_ROOT$/apps/docs/tokens.css"]
+    },
+    "@simplysync/docs#build": {
+      "dependsOn": ["^build"],
+      "outputs": ["dist/**"],
+      "inputs": ["$TURBO_DEFAULT$", "$TURBO_ROOT$/docs/local-first/**"]
+    },
+    "test": {
+      "dependsOn": ["^build"]
+    },
+    // The harness launches both implementations directly, outside the
+    // workspace dependency graph. A relay change invalidates its results.
+    "@simplysync/relay-conformance#test": {
+      "dependsOn": ["^build"],
+      "env": ["RELAY_REQUIRE_CLOUDFLARE"],
+      "inputs": [
+        "$TURBO_DEFAULT$",
+        "$TURBO_ROOT$/apps/relay-go/*.go",
+        "$TURBO_ROOT$/apps/relay-go/go.*",
+        "$TURBO_ROOT$/apps/relay-cloudflare/src/**",
+        "$TURBO_ROOT$/apps/relay-cloudflare/migrations/**",
+        "$TURBO_ROOT$/apps/relay-cloudflare/package.json",
+        "$TURBO_ROOT$/apps/relay-cloudflare/wrangler.toml"
+      ]
+    },
+    // Opt-in runs compile native sources outside Turbo's package graph.
+    "@simplysync/todolist-e2e#test": {
+      "dependsOn": ["^build"],
+      "env": ["SIMPLYSYNC_TODO_E2E"],
+      "cache": false
     },
     "typecheck": {
       "dependsOn": ["^build"]

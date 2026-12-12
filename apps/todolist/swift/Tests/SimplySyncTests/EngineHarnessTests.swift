@@ -18,6 +18,21 @@ final class EngineHarnessTests: XCTestCase {
         return (store, driver)
     }
 
+    func testCacheDistinguishesBoundariesAndBlobContents() throws {
+        let (store, _) = try makeStore("query-keys")
+        let cache = QueryCache(store: store, schema: todoOnly)
+        func first(_ a: String, _ b: String) -> SQLiteValue? {
+            cache.rawRows(Query<String>("select ? as a, ? as b", [.text(a), .text(b)])).first?["a"]
+        }
+        func hex(_ byte: UInt8) -> SQLiteValue? {
+            cache.rawRows(Query<String>("select hex(?) as value", [.blob(Data([byte]))])).first?["value"]
+        }
+        XCTAssertEqual(first("a,t:b", "c"), .text("a,t:b"))
+        XCTAssertEqual(first("a", "b,t:c"), .text("a"))
+        XCTAssertEqual(hex(1), .text("01"))
+        XCTAssertEqual(hex(2), .text("02"))
+    }
+
     // Additive schema migration: a table gains columns across app versions. Two
     // stores over ONE database, mirroring an app that evolves its schema.
     func testAdditiveSchemaMigrationPreservesRowsAndIsIdempotent() throws {

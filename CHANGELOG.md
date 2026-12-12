@@ -7,6 +7,28 @@ Entries marked
 **Behaviour change** alter what existing adopters (app developers or relay
 operators) observe without any code change on their side.
 
+## Unreleased
+
+### Fixed
+
+- The Cloudflare relay now assigns pull cursors in the transaction that stores
+  events. Concurrent pushes can no longer publish an event behind a cursor a
+  reader already received. This prevents future gaps. It does not replay
+  events a device already skipped.
+- Cloudflare counts repeated event IDs once per push for quota checks and
+  applies the pull byte budget before returning envelopes from D1.
+- **Behaviour change** — Browser owner storage and Expo SQLCipher now refuse
+  empty stored credentials instead of overwriting them. Concurrent first opens
+  share one credential across browser tabs with Web Locks or within one Expo
+  JavaScript runtime.
+- Node database factories reopen directly closed drivers.
+- Reactive queries refresh after a local tombstone purge. Swift and Kotlin
+  distinguish text parameter boundaries and equal-length blobs. Kotlin keeps
+  decoded results separate for different row mappers. TypeScript subscriptions
+  continue to update beyond 512 active queries.
+- Turbo tracks relay sources, docs and shared styles across workspaces and
+  forwards `SIMPLYSYNC_TODO_E2E` to the opt-in native tests.
+
 ## 0.1.0 — 2026-12-06
 
 - HTTP clients on TypeScript, Swift and Kotlin split large outboxes at the

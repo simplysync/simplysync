@@ -96,6 +96,27 @@ describe("browser owner recovery", () => {
     expect(owner.writeKey.length).toBeGreaterThan(0);
   });
 
+  test("simultaneous first opens agree on the persisted owner", async () => {
+    const storage = memorySecureStorage();
+    const [first, second] = await Promise.all([
+      createBrowserOwnerStore(storage).loadOrCreateRecoveryKey(),
+      createBrowserOwnerStore(storage).loadOrCreateRecoveryKey(),
+    ]);
+    expect(first === second).toBe(true);
+    expect(storage.values.get("simplysync:mnemonic") === first).toBe(true);
+  });
+
+  test("an empty stored credential is preserved and a later restore can proceed", async () => {
+    const storage = memorySecureStorage();
+    const store = createBrowserOwnerStore(storage);
+    await storage.setItem("simplysync:mnemonic", "");
+    await expect(store.loadOrCreateRecoveryKey()).rejects.toThrow("refusing to replace");
+    expect(storage.values.get("simplysync:mnemonic")).toBe("");
+    const phrase = createMnemonic();
+    await store.setRecoveryKey(phrase);
+    expect(await store.loadOrCreateRecoveryKey()).toBe(phrase);
+  });
+
   test("accepts both recovery forms and never replaces invalid stored data", async () => {
     const secureStorage = memorySecureStorage();
     const ownerStore = createBrowserOwnerStore(secureStorage, {

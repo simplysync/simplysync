@@ -167,6 +167,28 @@ describe("query-cache result diffing (stable rows reference)", () => {
     unsubscribe();
   });
 
+  test("active subscriptions can exceed the cache limit without losing updates", async () => {
+    const engine = makeApp();
+    await engine.ready;
+    const byTitle = (title: string) => engine.createQuery(
+      (db) => db.selectFrom("task").select(["id"]).where("title", "=", title),
+      { includeDeleted: true },
+    );
+    const unsubscribes = Array.from({ length: 512 }, (_, i) =>
+      engine.subscribeQuery(byTitle(String(i)))(() => {}),
+    );
+    const query = byTitle("new");
+    const before = engine.getQueryRows(query);
+    expect(engine.getQueryRows(query)).toBe(before);
+    let fired = 0;
+    const unsubscribe = engine.subscribeQuery(query)(() => fired++);
+    engine.insert("task", { title: "new", done: sqliteFalse });
+    expect(fired).toBe(1);
+    expect(engine.getQueryRows(query)).toHaveLength(1);
+    unsubscribe();
+    for (const stop of unsubscribes) stop();
+  });
+
   test("a re-subscribe after eviction still receives updates", async () => {
     // The last unsubscribe evicts the cache entry. A re-subscribe (e.g. a
     // memoized subscribe closure re-invoked on remount) must attach to a live

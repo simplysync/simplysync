@@ -100,9 +100,11 @@ For SQLCipher, add the Expo config plugin as well as `sqlCipher: {}`:
 ```
 
 The adapter generates a random per-engine passphrase and stores it in
-SecureStore. It applies and validates the key before the engine reads any
-schema. Do not enable `sqlCipher` without the native config plugin: ordinary
-SQLite ignores the key pragma and would not provide local database encryption.
+SecureStore. Concurrent opens in one JavaScript runtime queue initialization
+for the same database. An empty stored passphrase stops the open and leaves
+the stored value intact. The adapter applies and validates the key before
+reading the schema. Enable the native config plugin when using `sqlCipher`.
+Ordinary SQLite ignores the key pragma and leaves the database unencrypted.
 
 The Expo SQLite adapter deliberately uses the synchronous API because engine
 transactions must be atomic and return synchronously. Individual statements

@@ -202,6 +202,15 @@ export const createSync =
       state.transports.length > 0 ||
       store.hasRelayHistory();
 
+    const finishPurge = (purged: number, tables: Iterable<string>) => {
+      if (purged > 0) {
+        // A local-only purge has no incoming sync to invalidate trash views.
+        queryCache.refreshQueries(tables);
+        void relay.sync().catch(() => undefined);
+      }
+      return { purged };
+    };
+
     const instance: SyncEngine<S> = {
       createQuery(fn, options) {
         const compiled = fn(compiler).compile();
@@ -340,18 +349,14 @@ export const createSync =
         }
         const olderThanMs = options?.olderThanMs ?? TOMBSTONE_RETENTION_MS;
         const purged = store.purgeDeleted(olderThanMs, Date.now());
-        // Nudge the relay-side stream compaction along without waiting for the
-        // next poll; failures are retried by the sync loop's drain.
-        if (purged > 0) void relay.sync().catch(() => undefined);
-        return { purged };
+        return finishPurge(purged, Object.keys(schema));
       },
       purgeRows(rows) {
         if (peersMayResurrect()) {
           return { purged: 0 };
         }
         const purged = store.purgeRows(rows);
-        if (purged > 0) void relay.sync().catch(() => undefined);
-        return { purged };
+        return finishPurge(purged, rows.map((row) => row.table));
       },
       setTransports(next) {
         relay.setTransports(next);

@@ -38,10 +38,12 @@ bun run todo:e2e -- --matrix web-web --scenario tombstone
 Swift pairings require macOS with `swiftc`. Kotlin pairings require JDK 17.
 Every pairing requires Go and Bun.
 
-The workspace's normal `test` script remains opt-in because native compilers
-make this suite substantially slower than unit tests:
+The root test command skips the native scenarios by default. To include the
+web–Kotlin and Kotlin–Kotlin pairings, set the opt-in flag. The second command
+runs just those pairings from the workspace.
 
 ```sh
+SIMPLYSYNC_TODO_E2E=1 bun run test
 SIMPLYSYNC_TODO_E2E=1 bun run --cwd apps/todolist/e2e test
 ```
 

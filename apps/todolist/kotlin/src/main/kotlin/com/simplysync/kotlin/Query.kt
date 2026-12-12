@@ -11,6 +11,8 @@ class Query<T>(
     val parameters: List<SqliteValue> = emptyList(),
     val map: (Row) -> T,
 ) {
+    // Preserve the public display key. Its delimiter and blob lengths are
+    // ambiguous, so the engine uses typed bindings for cache identity.
     val key: String get() = cacheKey(sql, parameters)
 
     companion object {
@@ -26,6 +28,14 @@ class Query<T>(
         }
     }
 }
+
+internal data class QueryKey(val sql: String, val parameters: List<SqliteValue>)
+
+// A caller can own a mutable list or byte array. Never put mutable caller
+// storage into a hash table or use it to re-run a subscribed query.
+internal fun Query<*>.snapshotKey() = QueryKey(sql, parameters.map {
+    if (it is SqliteValue.Blob) SqliteValue.Blob(it.value.copyOf()) else it
+})
 
 /**
  * The reactive query cache — the Kotlin port of the engine's query cache. Each
@@ -44,7 +54,7 @@ class QueryCache(private val store: Store, private val schema: Schema) {
         val listeners = LinkedHashMap<Long, () -> Unit>()
     }
 
-    private val entries = HashMap<String, Entry>()
+    private val entries = HashMap<QueryKey, Entry>()
     private var nextListenerId = 0L
     var schemaReady = false
     var onError: ((String) -> Unit)? = null
@@ -66,27 +76,29 @@ class QueryCache(private val store: Store, private val schema: Schema) {
         }
     }
 
-    private fun <T> entryFor(query: Query<T>): Entry {
-        entries[query.key]?.let { return it }
-        val entry = Entry(
-            query.sql, query.parameters, tablesInSql(query.sql),
-            if (store.driver != null) runQuery(query.sql, query.parameters) else emptyList(),
-        )
-        entries[query.key] = entry
-        return entry
+    private fun entryFor(key: QueryKey): Entry = entries.getOrPut(key) {
+        Entry(key.sql, key.parameters, tablesInSql(key.sql), runQuery(key.sql, key.parameters))
     }
 
-    fun <T> rawRows(query: Query<T>): List<Map<String, SqliteValue>> = entryFor(query).rows
+    fun <T> rawRows(query: Query<T>): List<Map<String, SqliteValue>> = entryFor(query.snapshotKey()).rows
 
     fun <T> loadRawRows(query: Query<T>): List<Map<String, SqliteValue>> {
-        val rows = runQuery(query.sql, query.parameters)
-        entries[query.key]?.rows = rows
+        val key = query.snapshotKey()
+        val rows = runQuery(key.sql, key.parameters)
+        entries[key]?.rows = rows
         return rows
     }
 
-    fun refreshQueries(changedTables: Set<String>) {
-        for (entry in entries.values) if (entry.tables.any { it in changedTables }) {
-            entry.rows = runQuery(entry.sql, entry.params)
+    fun refreshQueries(changedTables: Set<String>) = refresh(changedTables, onlyChanges = false)
+
+    internal fun refreshAfterPurge() = refresh(schema.tableNames.toSet(), onlyChanges = true)
+
+    private fun refresh(changedTables: Set<String>, onlyChanges: Boolean) {
+        // A callback may subscribe or unsubscribe while the cache is refreshing.
+        for (entry in entries.values.toList()) if (entry.tables.any { it in changedTables }) {
+            val rows = runQuery(entry.sql, entry.params)
+            if (onlyChanges && rows == entry.rows) continue
+            entry.rows = rows
             entry.listeners.values.toList().forEach { it() }
         }
     }
@@ -94,10 +106,10 @@ class QueryCache(private val store: Store, private val schema: Schema) {
     fun refreshAll() = refreshQueries(schema.tableNames.toSet())
 
     fun <T> subscribe(query: Query<T>, listener: () -> Unit): () -> Unit {
-        val entry = entryFor(query)
+        val key = query.snapshotKey()
+        val entry = entryFor(key)
         val id = nextListenerId++
         entry.listeners[id] = listener
-        val key = query.key
         return {
             entries[key]?.let {
                 it.listeners.remove(id)

@@ -39,7 +39,9 @@ const owner = await deriveBrowserAppOwner(
 
 New browser owners get a 12-word BIP39 recovery phrase. Restore accepts either
 a BIP39 phrase or an `sf1_` key, and invalid stored credentials are never
-silently replaced with a different owner.
+silently replaced with a different owner. Owner changes and first-time creation
+queue across tabs through Web Locks. Without Web Locks the owner store can
+coordinate only callers in the same JavaScript context.
 
 The driver runs sql.js in memory and writes whole-database snapshots to
 IndexedDB. The default store saves chunks of up to 4 MiB in one transaction with

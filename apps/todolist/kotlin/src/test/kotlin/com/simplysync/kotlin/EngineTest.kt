@@ -1007,6 +1007,31 @@ class EngineTest {
     }
 
     @Test
+    fun cachedQueriesDistinguishParameterBoundariesBlobContentsAndMappers() = runBlocking {
+        val engine = localEngine()
+        engine.ready()
+        try {
+            fun text(a: String, b: String) = engine.createQuery(
+                "select ? as a, ? as b", listOf(SqliteValue.Text(a), SqliteValue.Text(b)),
+            ) { it.string("a") }
+            val first = text("a,t:b", "c")
+            val second = text("a", "b,t:c")
+            assertEquals(listOf("a,t:b"), engine.liveQuery(first).value)
+            assertEquals(listOf("a"), engine.liveQuery(second).value)
+            val alternate = engine.createQuery(first.sql, first.parameters) { it.string("b") }
+            assertEquals(listOf("c"), engine.liveQuery(alternate).value)
+
+            fun blob(n: Byte) = engine.createQuery(
+                "select hex(?) as value", listOf(SqliteValue.Blob(byteArrayOf(n))),
+            ) { it.string("value") }
+            assertEquals(listOf("01"), engine.getQueryRows(blob(1)))
+            assertEquals(listOf("02"), engine.getQueryRows(blob(2)))
+        } finally {
+            engine.close()
+        }
+    }
+
+    @Test
     fun purgeDeletedReclaimsOldTombstonesKeepsLiveRows() = runBlocking {
         val engine = localEngine() // no relays -> requirePushed is false
         engine.ready()
@@ -1014,11 +1039,16 @@ class EngineTest {
         val gone = engine.insert("todo", "title" to "gone", "done" to false).id!!
         engine.delete("todo", gone)
 
+        val trash = engine.createQuery("select id from \"todo\" where isDeleted = 1") { it.string("id") }
+        val live = engine.liveQuery(trash)
+        assertEquals(listOf(gone), live.value)
+
         // A 30-year window keeps everything (nothing is that old).
         assertEquals(0, engine.purgeDeleted(olderThanMs = 1000L * 3600 * 24 * 365 * 30))
 
         // olderThanMs = 0 ("older than now") reclaims the tombstone, keeps the live row.
         assertEquals(1, engine.purgeDeleted(olderThanMs = 0))
+        assertTrue(live.value.isEmpty())
         val ids = engine.loadQuery(engine.createQuery("select id from \"todo\"") { it.string("id") })
         assertEquals(listOf(keep), ids)
 

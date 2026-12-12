@@ -1,4 +1,6 @@
 import { createIndexedDbKeyValueStore } from "../../src/indexed-db";
+import { createBrowserOwnerStore } from "../../src/owner";
+import { createEncryptedSecureStorage } from "../../src/secure-storage";
 import { createIndexedDbSnapshotStore } from "../../src/snapshot-store";
 import { createSqlJsDriverFactory, persistNow } from "../../src/sql-js-driver";
 
@@ -91,6 +93,11 @@ const interruption = { started: false, transactionEnded: false };
 
 async function seedAndInterrupt() {
   await verifyLegacySnapshots();
+  const openOwner = () => createBrowserOwnerStore(
+    createEncryptedSecureStorage({ databaseName: DATABASE }),
+  ).loadOrCreateRecoveryKey();
+  const [first, second] = await Promise.all([openOwner(), openOwner()]);
+  check(first === second && first === await openOwner(), "Concurrent opens chose different owners");
   const driver = await createDriver(NAME);
   driver.exec("create table note (id integer primary key, title text, body text)");
   driver.transaction(() => {

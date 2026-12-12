@@ -363,7 +363,16 @@ final class RekeyOwnerTests: XCTestCase {
 
         _ = try await engine.rekeyAppOwner(closeOldOwner: false)
 
+        let trash = engine.createQuery(
+            "select id, body, updatedAt, isDeleted from \"note\" where isDeleted = 1", as: Note.self)
+        var notifications = 0
+        let unsubscribe = engine.subscribeQuery(trash) { notifications += 1 }
+        defer { unsubscribe() }
+        XCTAssertEqual(engine.getQueryRows(trash).count, 1)
         XCTAssertEqual(engine.purgeDeleted(olderThanMs: 0), 1)
+        XCTAssertEqual(engine.getQueryRows(trash), [])
+        XCTAssertEqual(engine.purgeDeleted(olderThanMs: 0), 0)
+        XCTAssertEqual(notifications, 1)
         XCTAssertEqual(allNotes(engine), [])
     }
 

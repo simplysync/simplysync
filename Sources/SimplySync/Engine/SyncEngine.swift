@@ -1412,7 +1412,9 @@ public final class SyncEngine: ObservableObject, @unchecked Sendable {
         lock.withLock {
             if !schemaReady || !transports.isEmpty || store.hasRelayHistory() { return 0 }
             let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
-            return store.purgeDeleted(olderThanMs: olderThanMs, nowMs: nowMs, requirePushed: false)
+            let purged = store.purgeDeleted(olderThanMs: olderThanMs, nowMs: nowMs, requirePushed: false)
+            if purged > 0 { cache.refreshAll(onlyChanges: true) }
+            return purged
         }
     }
 

@@ -14,7 +14,7 @@ public struct Query<Row: Decodable> {
         self.parameters = parameters
     }
 
-    var key: String { QueryCache.key(sql: sql, parameters: parameters) }
+    var key: QueryCache.Key { QueryCache.Key(sql: sql, parameters: parameters) }
 }
 
 /// The reactive query cache — the Swift port of the engine's query cache. Each
@@ -36,7 +36,7 @@ final class QueryCache {
 
     private let store: Store
     private let schema: Schema
-    private var entries: [String: Entry] = [:]
+    private var entries: [Key: Entry] = [:]
     var schemaReady = false
     var onError: ((String) -> Void)?
     private var reportedError = false
@@ -46,17 +46,27 @@ final class QueryCache {
         self.schema = schema
     }
 
-    static func key(sql: String, parameters: [SQLiteValue]) -> String {
-        sql + "::" + parameters.map(describe).joined(separator: ",")
-    }
+    // SQLite compares text as bytes by default. Preserve UTF-8 distinctions
+    // that Swift String equality folds, as well as parameter boundaries.
+    struct Key: Hashable {
+        private enum Binding: Hashable {
+            case text(Data), integer(Int64), real(UInt64), blob(Data), null
+        }
 
-    private static func describe(_ v: SQLiteValue) -> String {
-        switch v {
-        case .text(let s): return "t:\(s)"
-        case .integer(let n): return "i:\(n)"
-        case .real(let d): return "r:\(d)"
-        case .blob(let d): return "b:\(d.count)"
-        case .null: return "n"
+        private let sql: Data
+        private let parameters: [Binding]
+
+        init(sql: String, parameters: [SQLiteValue]) {
+            self.sql = Data(sql.utf8)
+            self.parameters = parameters.map { value in
+                switch value {
+                case .text(let s): return .text(Data(s.utf8))
+                case .integer(let n): return .integer(n)
+                case .real(let d): return .real(d.bitPattern)
+                case .blob(let bytes): return .blob(bytes)
+                case .null: return .null
+                }
+            }
         }
     }
 
@@ -104,15 +114,19 @@ final class QueryCache {
         return rows
     }
 
-    func refreshQueries(_ changedTables: Set<String>) {
+    func refreshQueries(_ changedTables: Set<String>, onlyChanges: Bool = false) {
         for entry in entries.values where !entry.tables.isDisjoint(with: changedTables) {
-            entry.rows = runQuery(entry.sql, entry.parameters)
+            let rows = runQuery(entry.sql, entry.parameters)
+            if onlyChanges && rows == entry.rows { continue }
+            entry.rows = rows
             for listener in entry.listeners.values { listener() }
         }
     }
 
     /// Refresh every cached query (used after restore/reset wipes/replaces data).
-    func refreshAll() { refreshQueries(Set(schema.tableNames)) }
+    func refreshAll(onlyChanges: Bool = false) {
+        refreshQueries(Set(schema.tableNames), onlyChanges: onlyChanges)
+    }
 
     func subscribe<Row>(_ query: Query<Row>, _ listener: @escaping () -> Void) -> () -> Void {
         let entry = entry(for: query)

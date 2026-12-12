@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { createExpoSqlCipherKeyProvider } from "../src/database-key";
 import {
   configureExpoSqlCipher,
   createExpoSqliteDriver,
@@ -145,5 +146,46 @@ describe("Expo SecureStore adapter", () => {
     expect(new Set(keys).size).toBe(1);
     expect(keys[0]).toMatch(/^[a-zA-Z0-9._-]+$/u);
     expect(keys[0]?.startsWith("simplysync.encoded.")).toBe(true);
+  });
+});
+
+describe("Expo SQLCipher key storage", () => {
+  test("concurrent providers open the same database with one persisted key", async () => {
+    const values = new Map<string, string>();
+    let writes = 0;
+    const store: ExpoSecureStoreApi = {
+      async getItemAsync(key) { return values.get(key) ?? null; },
+      async setItemAsync(key, value) {
+        writes++;
+        values.set(key, value);
+      },
+      async deleteItemAsync(key) { values.delete(key); },
+    };
+    const [first, second] = await Promise.all([
+      createExpoSqlCipherKeyProvider(store)("todos"),
+      createExpoSqlCipherKeyProvider(store)("todos.db"),
+    ]);
+    expect(writes).toBe(1);
+    expect(first === second).toBe(true);
+    expect(first === values.get("simplysync.sqlcipher.database.todos.db")).toBe(true);
+  });
+
+  test("a failed key write can be retried and an empty key is never replaced", async () => {
+    let stored: string | null = null;
+    let fail = true;
+    const provider = createExpoSqlCipherKeyProvider({
+      async getItemAsync() { return stored; },
+      async setItemAsync(_key, value) {
+        if (fail) throw new Error("unavailable");
+        stored = value;
+      },
+      async deleteItemAsync() { stored = null; },
+    });
+    await expect(provider("todos")).rejects.toThrow("unavailable");
+    fail = false;
+    expect(await provider("todos")).toHaveLength(64);
+    stored = "";
+    await expect(provider("todos")).rejects.toThrow("empty");
+    expect(stored).toBe("");
   });
 });

@@ -41,6 +41,14 @@ export function createNodeSqliteDriver(
   path: string,
   options: NodeSqliteDriverOptions = {},
 ): NodeSqliteDriver {
+  return openDriver(path, options);
+}
+
+function openDriver(
+  path: string,
+  options: NodeSqliteDriverOptions,
+  onClose?: () => void,
+): NodeSqliteDriver {
   if (path !== ":memory:") mkdirSync(dirname(path), { recursive: true });
   const database = new DatabaseSync(path, {
     enableDoubleQuotedStringLiterals: false,
@@ -101,6 +109,7 @@ export function createNodeSqliteDriver(
       if (closed) return;
       database.close();
       closed = true;
+      onClose?.();
     },
   };
 }
@@ -134,7 +143,7 @@ export function createNodeSqliteDriverFactory(
     const existing = drivers.get(name);
     if (existing) return existing;
     const path = options.pathForName?.(name, directory) ?? join(directory, `${name}.sqlite`);
-    const driver = createNodeSqliteDriver(path, options);
+    const driver = openDriver(path, options, () => drivers.delete(name));
     drivers.set(name, driver);
     return driver;
   }) as NodeSqliteDriverFactory;
@@ -142,11 +151,9 @@ export function createNodeSqliteDriverFactory(
   factory.close = (name?: string) => {
     if (name) {
       drivers.get(name)?.close();
-      drivers.delete(name);
       return;
     }
     for (const driver of drivers.values()) driver.close();
-    drivers.clear();
   };
 
   return factory;

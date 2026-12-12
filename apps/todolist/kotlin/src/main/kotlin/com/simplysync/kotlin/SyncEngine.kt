@@ -113,7 +113,7 @@ class SyncEngine(
     // The credential of an owner this device re-keyed away from, kept only
     // until every configured relay has closed it (rekeyAppOwner).
     private val retiringKey = "${config.name}:retiringOwner"
-    private val liveFlows = HashMap<String, MutableStateFlow<List<Any?>>>()
+    private val liveFlows = HashMap<Pair<QueryKey, (Row) -> Any?>, MutableStateFlow<List<Any?>>>()
 
     // Created unstarted and started from the `init` block at the very end of
     // this class. Launching it here ran boot() on another thread while the
@@ -1103,11 +1103,14 @@ class SyncEngine(
      */
     @Suppress("UNCHECKED_CAST")
     fun <T> liveQuery(query: Query<T>): StateFlow<List<T>> = lock.withLock {
-        val key = query.key
+        // Raw rows can be shared across mappers, decoded flows cannot.
+        val bindings = query.snapshotKey()
+        val key = bindings to query.map
         liveFlows[key]?.let { return it.asStateFlow() as StateFlow<List<T>> }
-        val flow = MutableStateFlow<List<Any?>>(getQueryRows(query))
+        val snapshot = Query(bindings.sql, bindings.parameters, query.map)
+        val flow = MutableStateFlow<List<Any?>>(getQueryRows(snapshot))
         liveFlows[key] = flow
-        cache.subscribe(query) { flow.value = getQueryRows(query) }
+        cache.subscribe(snapshot) { flow.value = getQueryRows(snapshot) }
         flow.asStateFlow() as StateFlow<List<T>>
     }
 
@@ -1411,7 +1414,9 @@ class SyncEngine(
     fun purgeDeleted(olderThanMs: Long = 30L * 24 * 60 * 60 * 1000): Int =
         lock.withLock {
             if (mutableRefusal.value != null || transports.isNotEmpty() || store.hasRelayHistory()) 0
-            else store.purgeDeleted(olderThanMs, System.currentTimeMillis(), false)
+            else store.purgeDeleted(olderThanMs, System.currentTimeMillis(), false).also {
+                if (it > 0) cache.refreshAfterPurge()
+            }
         }
 
     /**

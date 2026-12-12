@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { createSync, id, NonEmptyString, SqliteBoolean } from "@simplysync/engine";
-import { createNodeSqliteDriver, createNodeSyncDeps } from "../dist/index.js";
+import { createNodeSqliteDriver, createNodeSqliteDriverFactory, createNodeSyncDeps } from "../dist/index.js";
 
 test("node:sqlite driver commits and rolls back nested transactions", () => {
   const driver = createNodeSqliteDriver(":memory:");
@@ -22,6 +22,26 @@ test("node:sqlite driver commits and rolls back nested transactions", () => {
     { id: "one", value: 1 },
   ]);
   driver.close();
+});
+
+test("a directly closed driver can be reopened through its factory", () => {
+  const directory = mkdtempSync(join(tmpdir(), "simplysync-node-"));
+  const factory = createNodeSqliteDriverFactory({ directory });
+  try {
+    const first = factory("todos");
+    first.exec("create table item (id integer); insert into item values (1)");
+    first.close();
+    const reopened = factory("todos");
+    assert.notEqual(reopened, first);
+    first.close();
+    assert.equal(factory("todos"), reopened);
+    assert.deepEqual(reopened.select("select id from item"), [{ id: 1 }]);
+    factory.close("todos");
+    assert.throws(() => reopened.select("select 1"), /closed/);
+  } finally {
+    factory.close();
+    rmSync(directory, { recursive: true, force: true });
+  }
 });
 
 test("complete Node deps run the canonical todo engine", async () => {

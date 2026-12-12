@@ -29,13 +29,15 @@ export function createQueryCache(state: EngineState, schema: SchemaDefinition) {
   // cached query is also re-run by refreshQueries). Only listener-less entries
   // are evicted, oldest first (Map preserves insertion order) — a subscribed
   // query is never dropped, and a just-created entry is newest so it survives
-  // until React's subscribe effect attaches its listener.
+  // until React's subscribe effect attaches its listener. If every older entry
+  // is live, allow the new entry above the cap until it is subscribed or
+  // displaced by the next read.
   const MAX_CACHED_QUERIES = 512;
-  const evictIfNeeded = () => {
+  const evictIfNeeded = (newest: QueryEntry) => {
     if (queries.size <= MAX_CACHED_QUERIES) return;
     for (const [key, entry] of queries) {
       if (queries.size <= MAX_CACHED_QUERIES) break;
-      if (entry.listeners.size === 0) queries.delete(key);
+      if (entry !== newest && entry.listeners.size === 0) queries.delete(key);
     }
   };
 
@@ -141,7 +143,7 @@ export function createQueryCache(state: EngineState, schema: SchemaDefinition) {
         listeners: new Set(),
       };
       queries.set(key, entry);
-      evictIfNeeded();
+      evictIfNeeded(entry);
     }
     return { key, entry };
   };

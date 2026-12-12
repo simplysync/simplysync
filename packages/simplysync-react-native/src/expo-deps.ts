@@ -7,9 +7,9 @@ import {
 import { pbkdf2Sync } from "react-native-quick-crypto";
 import {
   createExpoSecureStorage,
-  type ExpoSecureStoreApi,
   type ExpoSecureStorageOptions,
 } from "./secure-storage.js";
+import { createExpoSqlCipherKeyProvider, defaultDatabaseName } from "./database-key.js";
 import {
   configureExpoSqlCipher,
   createExpoSqliteDriver,
@@ -54,12 +54,6 @@ export interface ExpoSyncDepsOptions {
   readonly reloadApp?: () => void | Promise<void>;
 }
 
-function defaultDatabaseName(engineName: string): string {
-  const safe = engineName.trim().replace(/[^a-zA-Z0-9._-]+/gu, "-");
-  if (!safe) throw new Error("SimplySync database name must not be empty.");
-  return safe.endsWith(".db") ? safe : `${safe}.db`;
-}
-
 /** Creates the driver factory expected by `createSync`. */
 export function createExpoSqliteDriverFactory(
   options: ExpoSqliteDriverFactoryOptions = {},
@@ -78,32 +72,6 @@ export function createExpoSqliteDriverFactory(
       configureExpoSqlCipher(database, databaseKey);
     }
     return createExpoSqliteDriver(database);
-  };
-}
-
-/** SecureStore-backed SQLCipher key provider: one random 32-byte key per engine. */
-function createExpoSqlCipherKeyProvider(
-  secureStore: ExpoSecureStoreApi,
-  options: ExpoSqlCipherOptions = {},
-): ExpoDatabaseKeyProvider {
-  const storage = createExpoSecureStorage(secureStore, {
-    keyPrefix: "simplysync.sqlcipher.",
-    secureStoreOptions: options.secureStoreOptions,
-  });
-
-  return async (engineName) => {
-    const storageKey = `database.${defaultDatabaseName(engineName)}`;
-    const existing = await storage.getItem(storageKey);
-    if (existing) return existing;
-
-    const bytes = new Uint8Array(32);
-    globalThis.crypto.getRandomValues(bytes);
-    const generated = Array.from(
-      bytes,
-      (byte) => byte.toString(16).padStart(2, "0"),
-    ).join("");
-    await storage.setItem(storageKey, generated);
-    return generated;
   };
 }
 

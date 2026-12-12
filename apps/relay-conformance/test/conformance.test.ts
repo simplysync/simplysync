@@ -205,6 +205,17 @@ for (const adapter of implementations()) {
       expect(await eventIds(base(), who)).toHaveLength(4);
     });
 
+    test("one push containing duplicate ids is charged once against the quota", async () => {
+      const quota = relays.tinyQuota.baseUrl;
+      const who = await createTestIdentity();
+      // One encrypted copy fits the 4 KiB quota, two exceed it.
+      const event = await makeEnvelope(who, { value: { body: "x".repeat(1600) } });
+      const res = await pushEvents(quota, who, [event, event]);
+      expect(res.status).toBe(200);
+      expect(await res.json()).toEqual({ accepted: 1, duplicate: 1 });
+      expect(await storedBytes(quota, who)).toBe(new TextEncoder().encode(JSON.stringify(event)).length);
+    });
+
     // --- ceilings ----------------------------------------------------------
 
     test("an event over the per-event byte limit is rejected with 413", async () => {

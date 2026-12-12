@@ -1,13 +1,8 @@
-// The two pieces of src/store.ts that are worth testing away from a relay: the
-// D1 statement-arity chunking and the seq-range reservation. Both are silent
-// when wrong — an unchunked IN list 500s only once a push is big enough, and a
-// bad range mis-charges quota rather than failing — so the conformance suite
-// catches them late or not at all.
-//
-// Runs on plain `node --test` with a stub D1: the store builds statements and
-// reads results, and never needs workerd to do either. That is the whole point
-// of the seam.
+// Exercise the store without workerd. Record parameter counts in a stub and
+// run cursor, pagination and accounting SQL against the real migrations.
 
+import { DatabaseSync } from "node:sqlite";
+import { readdirSync, readFileSync } from "node:fs";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
@@ -16,6 +11,9 @@ import {
   chargeableBytes,
   chunked,
   reserveSeqRange,
+  pushEvents,
+  listEvents,
+  readConfig,
 } from "../src/store.ts";
 
 /**
@@ -158,4 +156,103 @@ test("reserveSeqRange with no counter row still yields an empty-safe range", asy
   // charge an unbounded range; the fallback collapses to base = high.
   const db = stubDb(() => null);
   assert.deepEqual(await reserveSeqRange(db, 4), { base: 0, high: 4 });
+});
+
+// Model D1's transaction boundary, including the ability for another request
+// to run between two calls to D1. Keep each batch synchronous once it starts.
+function localRelay(t) {
+  const sqlite = new DatabaseSync(":memory:");
+  t.after(() => sqlite.close());
+  const migrations = new URL("../migrations/", import.meta.url);
+  for (const name of readdirSync(migrations).filter((n) => n.endsWith(".sql")).sort()) {
+    sqlite.exec(readFileSync(new URL(name, migrations), "utf8"));
+  }
+  sqlite.exec("insert into owners(owner_id, relay_auth_hash, created_at) values ('owner','hash','now')");
+  function prepare(sql, params = []) {
+    const stmt = sqlite.prepare(sql);
+    return {
+      bind: (...values) => prepare(sql, values),
+      first: () => stmt.get(...params) ?? null,
+      all: () => ({ results: stmt.all(...params) }),
+      execute() {
+        const results = stmt.all(...params);
+        const meta = sqlite.prepare("select changes() as changes").get();
+        return { results, meta };
+      },
+    };
+  }
+  const DB = {
+    prepare,
+    async batch(statements) {
+      sqlite.exec("begin");
+      try {
+        const results = statements.map((s) => s.execute());
+        sqlite.exec("commit");
+        return results;
+      } catch (error) {
+        sqlite.exec("rollback");
+        throw error;
+      }
+    },
+  };
+  return { DB, sqlite };
+}
+
+function prepared(eventId) {
+  const event = { ownerId: "owner", deviceId: "device", eventId, createdAt: "now" };
+  const json = JSON.stringify(event);
+  return { event, json, bytes: Buffer.byteLength(json) };
+}
+
+test("a pull between concurrent commits never skips the slower push", async (t) => {
+  const env = localRelay(t);
+  const cfg = readConfig({});
+  const a = prepared("a");
+  const b = prepared("b");
+  let first;
+  // Let B commit and let a reader advance just before A publishes its rows.
+  const delayed = {
+    DB: {
+      ...env.DB,
+      async batch(statements) {
+        assert.equal((await pushEvents(env, cfg, "owner", 0, [b])).accepted, 1);
+        first = await listEvents(env, "owner", "", 10, 1000);
+        return env.DB.batch(statements);
+      },
+    },
+  };
+  const result = await pushEvents(delayed, cfg, "owner", 0, [a, b]);
+  assert.deepEqual(result, { ok: true, accepted: 1, duplicate: 1 });
+  assert.deepEqual(first.events, [b.event]);
+  const next = await listEvents(env, "owner", first.nextCursor, 10, 1000);
+  assert.deepEqual(next.events, [a.event]);
+  assert.equal(env.sqlite.prepare("select stored_bytes from owners").get().stored_bytes, a.bytes + b.bytes);
+});
+
+test("a repeated new id fits a quota of one envelope", async (t) => {
+  const env = localRelay(t);
+  const a = prepared("a");
+  const cfg = { ...readConfig({}), maxOwnerBytes: a.bytes, maxTotalBytes: a.bytes };
+  assert.deepEqual(await pushEvents(env, cfg, "owner", 0, [a, a]), {
+    ok: true, accepted: 1, duplicate: 1,
+  });
+  assert.equal(env.sqlite.prepare("select stored_bytes from owners").get().stored_bytes, a.bytes);
+});
+
+test("D1 returns only the envelopes needed for each byte-limited page", async (t) => {
+  const env = localRelay(t);
+  const batch = ["a", "b", "c", "d"].map(prepared);
+  await pushEvents(env, readConfig({}), "owner", 0, batch);
+  const counts = [];
+  const execute = env.DB.batch;
+  env.DB.batch = async (statements) => {
+    const results = await execute(statements);
+    counts.push(results[0].results.length);
+    return results;
+  };
+  const first = await listEvents(env, "owner", "", 10, batch[0].bytes + 1);
+  const second = await listEvents(env, "owner", first.nextCursor, 10, 1);
+  const third = await listEvents(env, "owner", second.nextCursor, 1, 1000);
+  assert.deepEqual([...first.events, ...second.events, ...third.events], batch.map((p) => p.event));
+  assert.deepEqual(counts, [2, 1, 1]);
 });

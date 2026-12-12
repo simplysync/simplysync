@@ -340,7 +340,7 @@ export type PushOutcome =
  * described in prose here:
  *
  *   chargeableBytes  — the quota decision counts genuinely-new bytes only.
- *   reserveSeqRange  — the batch's pull cursors, reserved in one atomic bump.
+ *   sequenceBump     — allocates pull cursors in publication order.
  *   insertAndCharge  — rows and their charge commit together, never apart.
  *
  * `storedBytes` is the owner's current usage, already read by the caller's
@@ -374,8 +374,7 @@ export async function pushEvents(
     }
   }
 
-  const range = await reserveSeqRange(env.DB, prepared.length);
-  const accepted = await insertAndCharge(env.DB, ownerId, prepared, range);
+  const accepted = await insertAndCharge(env.DB, ownerId, prepared);
   if (accepted === 0 && !(await ownerOpen(env.DB, ownerId))) {
     return { ok: false, rejection: "owner-closed" };
   }
@@ -390,18 +389,8 @@ export async function pushEvents(
  * CORRECTNESS-05a divergence). An over-cap push of new bytes is still rejected
  * whole, matching Go.
  *
- * This read informs only the DECISION; the actual charge comes from the seq
- * range the insert reserves, which makes it self-correcting under a concurrent
- * racing push: if a peer inserts one of "our new" events first, our
- * `insert or ignore` skips it (no seq consumed in our range) and we charge only
- * our real inserts — we under-charge here, never double. Residual overshoot is
- * therefore only possible across concurrent pushes (inherent to D1 having no
- * cross-request write lock), matching the Go relay's concurrent overshoot.
- *
- * One intentional, benign difference from Go's per-event check: a pure-duplicate
- * re-push while the owner sits exactly AT cap charges 0 here and returns
- * 200/duplicate, whereas Go adds the duplicate's bytes per-event and can reject.
- * A no-op store shouldn't be rejected, so we don't replicate that quirk.
+ * This is a preflight estimate. Concurrent writers can still race the quota
+ * check, but insertAndCharge accounts for exactly the rows each push stored.
  */
 export async function chargeableBytes(
   db: D1Database,
@@ -419,10 +408,14 @@ export async function chargeableBytes(
       .all<{ event_id: string }>();
     for (const row of existing.results ?? []) stored.add(row.event_id);
   }
-  return prepared.reduce(
-    (sum, p) => (stored.has(p.event.eventId) ? sum : sum + p.bytes),
-    0,
-  );
+  // Match INSERT OR IGNORE: only the first occurrence of a new id costs bytes.
+  let bytes = 0;
+  for (const { event, bytes: size } of prepared) {
+    if (stored.has(event.eventId)) continue;
+    stored.add(event.eventId);
+    bytes += size;
+  }
+  return bytes;
 }
 
 /** Total bytes stored across every owner — the input to the global ceiling. */
@@ -443,11 +436,10 @@ export interface SeqRange {
 }
 
 /**
- * Reserves `count` consecutive cursors for one batch. RETURNING hands back the
- * post-increment counter, so concurrent pushes get disjoint ranges and never
- * collide, and the counter only ever increases — a cursor is never reused, even
- * after Compaction deletes the row that consumed it. Events take positions in
- * the range by index; duplicates just leave a harmless gap.
+ * Standalone reservation helper. Event writers must use sequenceBump inside
+ * the insert batch so a reservation cannot become visible before its rows.
+ * RETURNING gives each caller the high end of its own disjoint range.
+ * Compaction never resets the counter. Duplicates leave harmless gaps.
  *
  * The counter never falls below the push time in ms. Clients keep `seq > cursor`
  * per relay URL, so a database rebuilt from nothing or restored from an older
@@ -463,35 +455,34 @@ export async function reserveSeqRange(
   db: D1Database,
   count: number,
 ): Promise<SeqRange> {
-  const seqRow = await db
-    .prepare(
-      `update relay_meta set value = max(value, ?) + ? where key = 'event_seq' returning value`,
-    )
-    .bind(Date.now(), count)
-    .first<{ value: number }>();
+  const seqRow = await sequenceBump(db, count).first<{ value: number }>();
   const base = (seqRow?.value ?? count) - count;
   return { base, high: base + count };
 }
 
+function sequenceBump(db: D1Database, count: number): D1PreparedStatement {
+  return db.prepare(
+    `update relay_meta set value = max(value, ?) + ? where key = 'event_seq' returning value`,
+  ).bind(Date.now(), count);
+}
+
 /**
- * Inserts the batch and charges the owner in ONE `batch()` — D1 runs a batch as
- * a single atomic transaction — so events are never stored without their bytes
- * being charged in the same commit (CORRECTNESS-06). Per-statement `changes`
- * isn't visible until the whole batch returns, so the usage update recomputes
- * its delta from the rows this push actually inserted, identified by the
- * reserved seq range: duplicates never consume a row in that range, so the sum
- * is exactly the accepted bytes.
+ * D1 commits a batch atomically. Reserve cursors inside that same transaction:
+ * otherwise a faster writer can publish higher cursors while these events are
+ * still invisible, and a reader advancing past them would miss them forever.
+ * The counter is the inclusive high end of our range throughout the batch.
+ * Duplicates leave gaps, so sum only the rows that actually landed in it.
  */
 async function insertAndCharge(
   db: D1Database,
   ownerId: string,
   prepared: readonly PreparedEvent[],
-  range: SeqRange,
 ): Promise<number> {
   const insertStmt = db.prepare(
     `insert or ignore into events
        (owner_id, event_id, device_id, envelope_json, stored_bytes, created_at, stream_id, seq)
-     select ?, ?, ?, ?, ?, ?, ?, ? where exists (
+     select ?, ?, ?, ?, ?, ?, ?, value - ?
+     from relay_meta where key = 'event_seq' and exists (
        select 1 from owners where owner_id = ? and closed_at is null
      )`,
   );
@@ -500,13 +491,16 @@ async function insertAndCharge(
       `update owners
          set stored_bytes = stored_bytes + (
                select coalesce(sum(stored_bytes), 0) from events
-               where owner_id = ? and seq > ? and seq <= ?
+               where owner_id = ?
+                 and seq > (select value - ? from relay_meta where key = 'event_seq')
+                 and seq <= (select value from relay_meta where key = 'event_seq')
              )
        where owner_id = ?`,
     )
-    .bind(ownerId, range.base, range.high, ownerId);
+    .bind(ownerId, prepared.length, ownerId);
 
   const results = await db.batch([
+    sequenceBump(db, prepared.length),
     ...prepared.map((p, i) =>
       insertStmt.bind(
         p.event.ownerId,
@@ -519,15 +513,16 @@ async function insertAndCharge(
         // SQL NULL so the compaction cron never groups it. validateEnvelope
         // already rejects a present, non-empty, malformed id upstream.
         p.event.streamId || null,
-        range.base + i + 1,
+        prepared.length - i - 1,
         ownerId,
       ),
     ),
     usageStmt,
   ]);
 
+  if (!results[0]?.results?.length) throw new Error("Missing relay event sequence");
   let accepted = 0;
-  for (const res of results.slice(0, prepared.length)) {
+  for (const res of results.slice(1, -1)) {
     if ((res.meta?.changes ?? 0) > 0) accepted += 1;
   }
   return accepted;
@@ -555,31 +550,28 @@ export async function listEvents(
   // Cursor is a monotonic seq. A legacy HLC-string cursor parses to 0 -> the
   // client re-pulls once (deduped client-side) then advances on seq.
   const afterSeq = Number.isFinite(Number(after)) ? Number(after) : 0;
-  // One D1 round trip for the page and the epoch; pull is the hot path.
+  // Budget metadata first. Fetching every envelope before truncating the
+  // page can materialize hundreds of MiB in the Worker. Include the event
+  // crossing the budget, as Go does, so even a single large event advances.
   const [page, epochRow] = await env.DB.batch([
     env.DB.prepare(
-      `select seq, envelope_json from events
-         where owner_id = ? and seq > ?
-         order by seq asc limit ?`,
-    ).bind(ownerId, afterSeq, limit),
+      `with candidates as (
+         select rowid as id, seq, stored_bytes from events
+         where owner_id = ? and seq > ? order by seq limit ?
+       ), budget as (
+         select id, seq, sum(stored_bytes) over (order by seq) - stored_bytes as prior_bytes
+         from candidates
+       )
+       select b.seq, e.envelope_json from budget b join events e on e.rowid = b.id
+       where ? <= 0 or b.prior_bytes < ? order by b.seq`,
+    ).bind(ownerId, afterSeq, limit, maxBytes, maxBytes),
     env.DB.prepare(`select value from relay_meta where key = 'epoch'`),
   ]);
   const rows = (page?.results ?? []) as { seq: number; envelope_json: string }[];
   const epochValue = (epochRow?.results?.[0] as { value?: number } | undefined)?.value;
   const epoch = epochValue === undefined ? "" : String(epochValue);
-  // Bound the response page by bytes as well as count: at the 256 KiB/event max
-  // the count cap alone lets one page reach hundreds of MiB, doubling during
-  // JSON.stringify. Stop after at least one row so the pull always advances;
-  // the client loops on nextCursor. Matches the Go relay's listEvents.
-  const events: SyncEnvelope[] = [];
-  let cursor = afterSeq;
-  let accumulated = 0;
-  for (const row of rows) {
-    events.push(JSON.parse(row.envelope_json) as SyncEnvelope);
-    cursor = row.seq;
-    accumulated += row.envelope_json.length;
-    if (maxBytes > 0 && accumulated >= maxBytes) break;
-  }
+  const events = rows.map((row) => JSON.parse(row.envelope_json) as SyncEnvelope);
+  const cursor = rows.at(-1)?.seq ?? afterSeq;
   return { events, nextCursor: String(cursor), epoch };
 }
 
