@@ -50,7 +50,7 @@ From an empty directory, pipe the same script from
 `https://raw.githubusercontent.com/simplysync/simplysync/main/clone-simplysync.sh`.
 From a full checkout, use `bun run clone <preset> <destination>`.
 
-To try the [multi-tab demo](../../apps/docs) with its matching browser and
+To try the [multi-tab demo](https://simplysync.org/demo) with its matching browser and
 engine sources, pin the web preset to [the demo revision](https://github.com/simplysync/simplysync/commit/3b076d7a7f12bee61470ec148f0a94debdce69e6).
 
 ```sh
@@ -172,7 +172,7 @@ interface SqliteDriver {
 }
 ```
 
-- **Web:** `sql.js` (WASM) is what the browser [Demo](../../apps/docs)
+- **Web:** `sql.js` (WASM) is what the browser [Demo](https://simplysync.org/demo)
   uses — see its
   [bootstrap wiring](../../apps/todolist/web/main.tsx). A mutation commits to
   in-memory SQLite first. The browser adapter saves an encrypted, chunked
