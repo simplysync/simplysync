@@ -58,3 +58,29 @@ export function renderPersonalApps(): string {
     <section class="apps-list" aria-label="App directory">${entries}
     </section>`;
 }
+
+// Only apps with a destination belong in the interactive homepage preview.
+export function renderAppTour(): string {
+  const items = apps.flatMap(({ name, icon, description, link }, index) => {
+    if (!link) return [];
+    return [`<div class="tour-option">
+      <input type="radio" name="featured-app" id="pick-${icon}" ${index === 0 ? "checked" : ""} />
+      <label for="pick-${icon}">
+        <img src="app-icons/${icon}.webp" width="42" height="42" alt="" />
+        ${name}<span aria-hidden="true">→</span>
+      </label>
+      <p>${description}</p>
+      <div class="tour-art">
+        <img src="app-icons/${icon}.webp" width="192" height="192" alt="" />
+        <a class="apps-link" href="${link.href}">${link.label} ↗</a>
+      </div>
+    </div>`];
+  });
+  return `<section id="apps" class="app-tour" aria-labelledby="tour-title">
+    <h2 id="tour-title">Apps built with SimplySync</h2>
+    <div class="tour-options" role="radiogroup" aria-labelledby="tour-title">
+      ${items.join("")}
+      <a class="apps-link" href="apps.html">All personal apps →</a>
+    </div>
+  </section>`;
+}

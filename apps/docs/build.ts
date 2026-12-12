@@ -13,7 +13,7 @@ import { fileURLToPath } from "node:url";
 import { marked } from "marked";
 import { createHighlighter, type Highlighter } from "shiki";
 import { renderCommunity } from "./community";
-import { renderPersonalApps } from "./personal-apps";
+import { renderAppTour, renderPersonalApps } from "./personal-apps";
 
 // Renders the shared markdown in docs/local-first/ into a small, dependency-light
 // static site (dist/). The markdown files stay the single source of truth — this
@@ -619,7 +619,7 @@ function pageHead(options: {
   <link rel="stylesheet" href="${stylesheet}" />`;
 }
 
-function landingHtml(assetVersion: string, quickstart: string): string {
+function landingHtml(assetVersion: string, quickstart: string, diagram: string): string {
   const pageTitle = `${SITE_TITLE} · Private sync for personal apps`;
   const description = "Discover personal apps and build your own with SimplySync, the open-source library for offline storage and encrypted sync across devices.";
   const canonical = canonicalUrl("index.html");
@@ -634,14 +634,17 @@ function landingHtml(assetVersion: string, quickstart: string): string {
   <main id="content" class="landing-main">
     <section class="landing-hero" aria-labelledby="landing-title">
       <header class="landing-hero-copy">
-        <h1 id="landing-title">Private sync for personal apps.</h1>
-        <p>SimplySync is an open-source library for apps that work offline and sync across your devices. Explore our apps for everyday life or build one of your own.</p>
+        <h1 id="landing-title">Private sync for <span>personal apps.</span></h1>
+        <p>SimplySync is an open-source library that keeps your apps working offline and syncs changes across your devices with end-to-end encryption.</p>
         <div class="landing-actions">
-          <a class="landing-primary" href="apps.html">Explore the apps</a>
+          <a class="landing-primary" href="#apps">Explore apps <span aria-hidden="true">→</span></a>
           <a class="landing-secondary" href="guide.html">Build with SimplySync <span aria-hidden="true">→</span></a>
         </div>
       </header>
+      ${diagram}
     </section>
+
+    ${renderAppTour()}
 
     <figure class="landing-proof" aria-labelledby="proof-caption">
       <div class="flow-panel flow-device">
@@ -1116,7 +1119,7 @@ async function build(): Promise<void> {
   }
   await writeFile(
     join(distDir, "index.html"),
-    landingHtml(assetVersion, landingQuickstart),
+    landingHtml(assetVersion, landingQuickstart, await readFile(join(here, "relay-stack.svg"), "utf8")),
     "utf8",
   );
   console.log("  dedicated landing page → dist/index.html");

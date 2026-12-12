@@ -30,3 +30,13 @@ test("new ideas are discoverable in the same repository and ranked by thumbs-up 
   expect(query).toContain(`in:title "${prefix}"`);
   expect(query).toContain("sort:reactions-+1-desc");
 });
+
+test("homepage app tour keeps a path to the directory and the build guide", async () => {
+  const home = await output("index.html");
+  expect(home).toContain('class="landing-primary" href="#apps"');
+  expect(home).toContain('id="apps"');
+  expect(home).toContain('href="apps.html">All personal apps');
+  expect(home).toContain('class="landing-secondary" href="guide.html"');
+  expect(home.match(/name="featured-app"[^>]* checked/g)).toHaveLength(1);
+  expect(home).toContain('href="https://simplyfinance.app/"');
+});
