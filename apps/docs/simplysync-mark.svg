@@ -1,5 +1,6 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 28 28" fill="none" role="img" aria-labelledby="title desc">
-  <title id="title">SimplySync mark</title>
-  <desc id="desc">Two offset angular paths repeat the same sync rhythm.</desc>
-  <path d="M11.5 3.5L5.5 10L10.5 14.2L5.5 23.5M22.5 3.5L16.5 10L21.5 14.2L16.5 23.5" stroke="#2354c6" stroke-width="3.25" stroke-linecap="round" stroke-linejoin="round"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100" fill="#2354c6" role="img" aria-label="SimplySync">
+  <title>SimplySync</title>
+  <path d="M52 14H35C12 14 9.5 41 32 46L68 54C90.5 59 88 86 65 86H48" fill="none" stroke="#2354c6" stroke-width="17.5" stroke-linecap="round"/>
+  <circle cx="81.5" cy="14" r="10.25"/>
+  <circle cx="18.5" cy="86" r="10.25"/>
 </svg>

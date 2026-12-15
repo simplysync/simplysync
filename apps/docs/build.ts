@@ -615,7 +615,7 @@ function pageHead(options: {
   <meta name="twitter:title" content="${options.title}" />
   <meta name="twitter:description" content="${options.description}" />
   ${THEME_SCRIPT}
-  <link rel="icon" href="simplysync-mark-${options.assetVersion}.svg" type="image/svg+xml" />
+  <link rel="icon" href="simplysync-favicon-${options.assetVersion}.svg" type="image/svg+xml" />
   <link rel="stylesheet" href="${stylesheet}" />`;
 }
 
@@ -734,7 +734,7 @@ function notFoundHtml(assetVersion: string): string {
   <title>Page not found · ${SITE_TITLE}</title>
   <meta name="robots" content="noindex" />
   ${THEME_SCRIPT}
-  <link rel="icon" href="simplysync-mark-${assetVersion}.svg" type="image/svg+xml" />
+  <link rel="icon" href="simplysync-favicon-${assetVersion}.svg" type="image/svg+xml" />
   <link rel="stylesheet" href="styles-${assetVersion}.css" />
 </head>
 <body class="simple-page">
@@ -1019,11 +1019,13 @@ async function build(): Promise<void> {
   const docsCss = await readFile(join(here, "styles.css"), "utf8");
   const demoCss = await readFile(join(todoWebDir, "styles.css"), "utf8");
   const brandMark = await readFile(join(here, "simplysync-mark.svg"), "utf8");
+  const favicon = await readFile(join(here, "simplysync-favicon.svg"), "utf8");
   const assetVersion = createHash("sha256")
     .update(tokenCss)
     .update(docsCss)
     .update(demoCss)
     .update(brandMark)
+    .update(favicon)
     .digest("hex")
     .slice(0, 12);
   const versionedTokenName = `tokens-${assetVersion}.css`;
@@ -1168,6 +1170,7 @@ async function build(): Promise<void> {
   );
   await writeFile(join(distDir, "simplysync-mark.svg"), brandMark, "utf8");
   await writeFile(join(distDir, versionedMarkName), brandMark, "utf8");
+  await writeFile(join(distDir, `simplysync-favicon-${assetVersion}.svg`), favicon, "utf8");
   // SPA-style hosts (and GitHub Pages) need a real terminal page, not a copy of
   // either the product landing page or a documentation article.
   await writeFile(

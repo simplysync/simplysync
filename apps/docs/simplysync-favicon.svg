@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="#2354c6" color="#2354c6" role="img" aria-label="SimplySync">
+<title>SimplySync</title>
+<style>@media (prefers-color-scheme: dark) { svg { fill: #89a9ff; color: #89a9ff; } }</style>
+<path d="M7.75 2.5H5.5C1.8 2.5 1.6 6.65 5.2 7.4L10.8 8.6C14.4 9.35 14.2 13.5 10.5 13.5H8.25" fill="none" stroke="currentColor" stroke-width="2.8" stroke-linejoin="round" stroke-linecap="round"/>
+<circle cx="13" cy="2.5" r="1.7"/>
+<circle cx="3" cy="13.5" r="1.7"/>
+</svg>

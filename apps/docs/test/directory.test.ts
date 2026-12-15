@@ -40,3 +40,15 @@ test("homepage app tour keeps a path to the directory and the build guide", asyn
   expect(home.match(/name="featured-app"[^>]* checked/g)).toHaveLength(1);
   expect(home).toContain('href="https://simplyfinance.app/"');
 });
+
+test("landing, docs, demo and error pages ship the small favicon and matching mark", async () => {
+  const mark = await output("simplysync-mark.svg");
+  for (const page of ["index.html", "apps.html", "docs.html", "demo.html", "404.html"]) {
+    const html = await output(page);
+    const version = html.match(/rel="icon" href="simplysync-favicon-([a-f0-9]+)\.svg"/)?.[1];
+    expect(version).toBeDefined();
+    expect(await output(`simplysync-favicon-${version}.svg`)).toContain('viewBox="0 0 16 16"');
+    expect(await output(`tokens-${version}.css`)).toContain(`simplysync-mark-${version}.svg`);
+    expect(await output(`simplysync-mark-${version}.svg`)).toBe(mark);
+  }
+});
