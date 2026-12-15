@@ -268,6 +268,16 @@ a:active {
 .landing-hero .landing-actions a { font-weight: 590; text-decoration: none; min-height: 3rem; }
 .landing-hero .landing-secondary { padding: 0; }
 .landing-hero .landing-secondary:hover { text-decoration: underline; }
+@media (prefers-reduced-motion: no-preference) {
+  @keyframes landing-enter {
+    from { opacity: 0; transform: translateY(var(--rise, 12px)); }
+  }
+  .landing-hero h1 { animation: landing-enter 600ms var(--ease-out) backwards; }
+  .landing-hero p { --rise: 8px; animation: landing-enter 500ms var(--ease-out) 120ms backwards; }
+  .landing-hero .landing-actions { --rise: 6px; animation: landing-enter 500ms var(--ease-out) 220ms backwards; }
+  .landing-hero .landing-actions:focus-within { animation-duration: 0s; animation-delay: 0s; }
+  .landing-hero .stack { --rise: 24px; animation: landing-enter 600ms var(--ease-out) 340ms backwards; }
+}
 @media (min-width: 51rem) {
   .landing-hero { grid-template-columns: 49% 51%; text-align: start; }
   .landing-hero h1 { font-size: min(5.55vw, 5rem); }
