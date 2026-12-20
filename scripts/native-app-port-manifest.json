@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "updatedAt": "2026-10-27T03:06:26.946Z",
+  "updatedAt": "2026-12-20T17:56:28.227Z",
   "description": "Fingerprints the SimplySync source-of-truth sync/protocol code and the app-owned iOS/Android ports. If any fingerprint changes, review and port the change deliberately before refreshing this manifest.",
   "trees": [
     {
@@ -22,8 +22,8 @@
         ".ts"
       ],
       "note": "The reference engine changed; review native engine ports and app SyncEngine implementations.",
-      "sha256": "9b44b57b580b76a83e701d2eaa60285d1fd7cad1f5f47a307386069d781f07bb",
-      "fileCount": 19
+      "sha256": "1daffd6f9f80fb430b091e3c12aff214c3f60417bd1cd6508648f0588817ef99",
+      "fileCount": 20
     },
     {
       "name": "upstream Swift native kit",
@@ -33,8 +33,8 @@
         ".swift"
       ],
       "note": "The Swift protocol kit changed; review SimplyFinance SimplySyncKit.",
-      "sha256": "a793d9e56a6ff70e634a2f36dbebf92ff16ce292b827ecba596feafa85a1380a",
-      "fileCount": 10
+      "sha256": "e24330e9a7dba9a89c0faddddbf15a285575df52ea61a7e8c4112c28dff566e8",
+      "fileCount": 13
     },
     {
       "name": "upstream Swift native engine",
@@ -44,7 +44,7 @@
         ".swift"
       ],
       "note": "The Swift engine port changed; review SimplyFinanceCore sync/database/backup code.",
-      "sha256": "3b6653c39417e0364f59e8c6bad731998616028d75bd329d5301fc1390866491",
+      "sha256": "1727b5984b81532f4a938a65297b2273d2263f916216c884a46d6c53b246eeba",
       "fileCount": 12
     },
     {
@@ -55,8 +55,8 @@
         ".kt"
       ],
       "note": "The Kotlin native port changed; review Android synckit and app SyncEngine.",
-      "sha256": "86a9a817d312b3349ce6a537b7e602d93358319ca68ff0345f1258146b14dbe0",
-      "fileCount": 20
+      "sha256": "96aee96d479bc035eef1c38a6a2b17943c91d876a60a0d2c22bc956fa05a183f",
+      "fileCount": 21
     },
     {
       "name": "iOS app SimplySyncKit",
@@ -66,7 +66,7 @@
         ".swift"
       ],
       "note": "The iOS app protocol kit changed; confirm the upstream native Swift port is still represented.",
-      "sha256": "ec5b5159329f664b3ffec3aa4ad067e26cd2b9a8c432327188fa245e00c07b7a",
+      "sha256": "0a4a06e103441eaef7e14da705c101f9df73e1c98c239be2c9c1c898e4ae6051",
       "fileCount": 11
     },
     {
@@ -87,7 +87,7 @@
         "WalletBoundaryLifecycle.swift"
       ],
       "note": "The iOS app sync integration changed; review Android parity and upstream engine assumptions.",
-      "sha256": "1794913c923f6341a6c6de6dcb17a800db47b991ad339dc6d07cf4126295bd9e",
+      "sha256": "a639fd2f8511aa63db51ca9fb3d0b0727190d05c34d3342931acb172689d0fee",
       "fileCount": 11
     },
     {
@@ -98,7 +98,7 @@
         ".kt"
       ],
       "note": "The Android app protocol kit changed; confirm the upstream native Kotlin port is still represented.",
-      "sha256": "079ab1b524ba00e8ef68553300275418ef471e4ab856c7999142ab0c2c6f85c5",
+      "sha256": "a288a993aec02665231179182b4384613ffb943ef6a08eb85101b1ced0a6adba",
       "fileCount": 11
     },
     {
@@ -121,7 +121,7 @@
         "StoreCloseLifecycle.kt"
       ],
       "note": "The Android app sync integration changed; review iOS parity and upstream engine assumptions.",
-      "sha256": "cb4ee0ff3e246f61eafd376ba1c486cd5743f5c88d7b74843125f28b44fee856",
+      "sha256": "4aa23facdbddadf97bae12cfaa2ec5aecd24b2952393cb194be72f4e7303dd77",
       "fileCount": 13
     }
   ]
