@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "updatedAt": "2026-12-22T13:42:31.564Z",
+  "updatedAt": "2026-12-23T03:50:57.680Z",
   "description": "Fingerprints the SimplySync source-of-truth sync/protocol code and the app-owned iOS/Android ports. If any fingerprint changes, review and port the change deliberately before refreshing this manifest.",
   "trees": [
     {
@@ -87,7 +87,7 @@
         "WalletBoundaryLifecycle.swift"
       ],
       "note": "The iOS app sync integration changed; review Android parity and upstream engine assumptions.",
-      "sha256": "a865ed1487e934e6592afd71f6968d7235bc72d54f34723f3f18107f0dfd0198",
+      "sha256": "5a9c573106ec8519e76ca296fe1476088fdcdc9ee7ec226e181177a6038564c6",
       "fileCount": 11
     },
     {
