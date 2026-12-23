@@ -110,6 +110,13 @@ export const engine = createSync({
 await engine.ready;
 ```
 
+Use the matching browser and engine versions in the [web preset](./guide.md#clone-the-client-source).
+Browser tabs share one SQLite writer automatically through Web Locks and
+BroadcastChannel. Keep the database name, schema, storage, owner and relay
+configuration consistent across tabs. Await `persistNow()` before reloading.
+Close other tabs for owner replacement or backup import. Use
+`writerLock: "required"` only when the app needs exclusive access.
+
 ```ts
 // queries.ts — build once, reuse; the compiled SQL is cached
 import type { Query } from "@simplysync/engine";
@@ -182,7 +189,7 @@ synchronous) and a `SecureStorage` (`getItem` / `setItem` / `removeItem`).
 
 | Platform | SQLite | Secret store | Notes |
 | --- | --- | --- | --- |
-| Browser | `createSqlJsDriverFactory` (`@simplysync/browser`) | `createEncryptedSecureStorage` | Keep the writer lock on; `locateFile` must resolve `sql-wasm.wasm`. |
+| Browser | `createSqlJsDriverFactory` (`@simplysync/browser`) | `createEncryptedSecureStorage` | Multiple tabs work by default. Keep locking enabled and serve `sql-wasm.wasm` at the path returned by `locateFile`. |
 | Expo / React Native | `createExpoSyncDeps` (`@simplysync/react-native`) | `expo-secure-store` | Import the package's `/install` bootstrap before the engine and pass `reloadApp` (no `location`). |
 | Node 22.13+ / Raycast | `@simplysync/node` (`node:sqlite`) | host-encrypted store (Raycast `LocalStorage`) | Use `createNodeSyncDeps`; see the package README. |
 | Bun CLI / tests | `bun:sqlite` | an OS secret store; file storage only for demos | See `apps/todolist/cli`. |

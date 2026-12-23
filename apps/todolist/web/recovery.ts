@@ -12,18 +12,18 @@ type AnyEngine = Pick<SyncEngine<SchemaDefinition>, "ready" | "rekeyAppOwner">;
 const refusalOf = (engine: AnyEngine): Promise<SyncInitError | null> =>
   engine.ready.then(
     () => null,
-    (caught: unknown) => (caught instanceof SyncInitError ? caught : null),
+    (caught: unknown) => {
+      if (caught instanceof SyncInitError) return caught;
+      throw caught;
+    },
   );
 
 /** The first device whose boot refused the supplied owner, if any. */
 export async function bootRefusal(
   engines: readonly AnyEngine[],
 ): Promise<SyncInitError | null> {
-  for (const engine of engines) {
-    const refusal = await refusalOf(engine);
-    if (refusal) return refusal;
-  }
-  return null;
+  const refusals = await Promise.all(engines.map(refusalOf));
+  return refusals.find(refusal => refusal !== null) ?? null;
 }
 
 /**

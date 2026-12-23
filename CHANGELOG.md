@@ -9,6 +9,13 @@ operators) observe without any code change on their side.
 
 ## Unreleased
 
+### Changed
+
+- **Behaviour change** — Browser engines support editing in multiple tabs by
+  default. One tab persists the SQLite snapshot and syncs with the relay.
+  Set `writerLock: "required"` for exclusive access. Close other tabs before
+  replacing the owner or importing a database.
+
 ### Fixed
 
 - The Cloudflare relay now assigns pull cursors in the transaction that stores

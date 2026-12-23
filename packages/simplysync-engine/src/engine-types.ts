@@ -112,7 +112,25 @@ export type BatchResult =
 // storage for the recovery phrase).
 // ---------------------------------------------------------------------------
 
+/** Optional coordination for multiple local connections sharing one snapshot. */
+export interface LocalReplica {
+  isWriter(): boolean;
+  start(owner: string, handlers: {
+    apply(payloads: readonly string[], local: boolean): void;
+    refresh(): void;
+    sync(): Promise<void>;
+    resume(): void;
+    setSyncState(state: SyncState): void;
+    getSyncState(): SyncState;
+  }): Promise<void>;
+  committed(payloads: readonly string[], local: boolean): void;
+  sync(): Promise<void>;
+  publishState(state: SyncState): void;
+  replaceOwner<T>(action: () => Promise<T>, currentOwner: () => string | undefined): Promise<T>;
+}
+
 export interface SqliteDriver {
+  readonly replica?: LocalReplica;
   exec(sql: string, params?: readonly unknown[]): void;
   select<R = Record<string, unknown>>(
     sql: string,
@@ -130,6 +148,7 @@ export interface SecureStorage {
 export interface SyncEngineDeps {
   readonly createSqliteDriver: (
     name: string,
+    capabilities?: { readonly localReplica: true },
   ) => SqliteDriver | Promise<SqliteDriver>;
   readonly secureStorage: SecureStorage;
   readonly fetch?: typeof fetch;

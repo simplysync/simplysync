@@ -70,3 +70,12 @@ test("a replaced saved key is refused, then keeps the todos only on request", as
   ]);
   healed.close();
 });
+
+test("a failed database open reaches the demo error screen", async () => {
+  const error = new Error("Storage is unavailable");
+  const blocked = {
+    ready: Promise.reject(error),
+    rekeyAppOwner: async () => { throw new Error("Unexpected owner change"); },
+  };
+  await expect(bootRefusal([blocked])).rejects.toBe(error);
+});

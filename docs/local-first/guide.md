@@ -50,6 +50,13 @@ From an empty directory, pipe the same script from
 `https://raw.githubusercontent.com/simplysync/simplysync/main/clone-simplysync.sh`.
 From a full checkout, use `bun run clone <preset> <destination>`.
 
+To try the [multi-tab demo](https://simplysync.org/demo) with its matching browser and
+engine sources, pin the web preset to [the demo revision](https://github.com/simplysync/simplysync/commit/3b076d7a7f12bee61470ec148f0a94debdce69e6).
+
+```sh
+sh clone-simplysync.sh --ref 3b076d7a7f12bee61470ec148f0a94debdce69e6 web my-web-app
+```
+
 Use `@simplysync/engine` without the React source module in another UI
 framework. `@simplysync/browser` supplies the sql.js/IndexedDB database and
 encrypted browser secret storage; React Native injects its platform SQLite and
@@ -165,7 +172,7 @@ interface SqliteDriver {
 }
 ```
 
-- **Web:** `sql.js` (WASM) is what the browser [Demo](../../apps/docs)
+- **Web:** `sql.js` (WASM) is what the browser [Demo](https://simplysync.org/demo)
   uses — see its
   [bootstrap wiring](../../apps/todolist/web/main.tsx). A mutation commits to
   in-memory SQLite first. The browser adapter saves an encrypted, chunked
@@ -174,6 +181,18 @@ interface SqliteDriver {
   interrupted save leaves the previous snapshot available on restart. If a save
   fails while the page stays open, retry or export the in-memory edits. See the
   [browser adapter guide](../../packages/simplysync-browser) for details.
+
+  **Multiple tabs work by default.** Open the same app twice in one browser
+  profile. Edits appear in both tabs, even offline. One tab saves the SQLite
+  snapshot and syncs with the relay. If it closes, another tab takes over.
+  Use the same database name, schema, owner, storage and relay settings in
+  each tab. Await `persistNow()` before a deliberate reload.
+
+  Close other tabs before restoring a backup or replacing the owner. To keep
+  a single tab, pass `writerLock: "required"` to `createSqlJsDriverFactory`.
+  Web Locks are required. Without BroadcastChannel, the driver allows one
+  tab. Close older versions that hold an exclusive lock before upgrading.
+
 - **React Native:** use `createExpoSyncDeps()` from
   [`@simplysync/react-native`](../../packages/simplysync-react-native). It
   supplies Expo SQLite, SecureStore, native PBKDF2, optional SQLCipher key

@@ -54,8 +54,9 @@ using it for a rollback. Pass
 `createIndexedDbSnapshotStore({ encrypt: false })` to keep plaintext. A custom
 key-value store supplied through `store` retains the legacy single-value layout.
 
-A successful SQLite write updates memory immediately. The default 250 ms debounce
-and 2 s maximum scheduling delay apply before storage work starts. Surface
+A successful SQLite write updates memory immediately. Shared tabs start saving
+local mutations immediately. Other writes use a 250 ms debounce and a 2 s
+maximum scheduling delay by default. Surface
 `onPersistenceStateChange` to show **saving** until IndexedDB commits, **saved**
 after commit, and **failed** if a save rejects. Call `persistNow(name)` to wait for
 current writes or retry a failure. The open database keeps its current edits
@@ -69,8 +70,24 @@ median of about 249 ms to persist, excluding debounce. The image reopened
 offline after abrupt browser termination. Measure whole-image latency and
 memory use on your target browsers and devices before sizing your workload.
 
-Keep the required writer lock enabled so a second tab cannot overwrite the same
-snapshot. `locateFile` must resolve sql.js' `sql-wasm.wasm` in your bundler or public
+## Multiple tabs
+
+Browser engines use `writerLock: "shared"` by default. Open the same app in
+two tabs to edit offline in both. Use the same database name, schema, storage,
+owner and relay settings in every tab. Pass `writerLock: "required"` to
+`createSqlJsDriverFactory` to restrict access to one tab. Raw sql.js drivers
+and older engines without event forwarding keep exclusive access.
+
+One tab holds the writer lock, persists snapshots and talks to the relay. Each
+peer reads a local copy and forwards committed events through BroadcastChannel.
+The writer merges them with the same last-write-wins rules as relay events.
+`persistNow()` waits for the writer to acknowledge the IndexedDB commit. If the
+writer closes, the next tab loads the last committed image and replays pending
+edits. Close other tabs before replacing the owner or importing a backup.
+Browsers without BroadcastChannel fall back to the exclusive lock. An older
+exclusive build must close before a shared session can open.
+
+`locateFile` must resolve sql.js' `sql-wasm.wasm` in your bundler or public
 assets. Await `closeSqlJsDatabases()` before intentional shutdown. If the save
 fails, the close rejects and retains the database and writer lock for retry.
 

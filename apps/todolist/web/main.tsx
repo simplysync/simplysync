@@ -31,7 +31,7 @@ import {
 } from "@simplysync/browser";
 import { DB_NAME, schema, type TodoSchema } from "./schema";
 import { createDemoFetch, demoRelayUrl } from "./demo-relay";
-import { httpTransport, loadRelayUrl, saveRelayUrl } from "./relay";
+import { RELAY_KEY, httpTransport, loadRelayUrl, saveRelayUrl } from "./relay";
 import { readOutboxDiagnostics } from "./internals";
 import { bootRefusal, keepTodosUnderSuppliedOwner } from "./recovery";
 import { createTodoListQuery, type TodoRow } from "./todo-query";
@@ -45,6 +45,25 @@ const DEVICES = [
   { name: `${DB_NAME}-alice`, label: "Alice" },
   { name: `${DB_NAME}-bob`, label: "Bob" },
 ] as const;
+
+// Both device engines must start together so their writer lives in the
+// same tab as the disposable relay. Serialize startup and app-owned changes
+// to the single external recovery key across both databases.
+const demoLock = DB_NAME + ":setup";
+const selectedRelay = () => loadRelayUrl() || (hasDemoRelay ? demoRelayUrl : "");
+
+async function changeOwner(action: () => Promise<void>) {
+  await navigator.locks.request(demoLock, async () => {
+    const { held = [] } = await navigator.locks.query();
+    for (const { name } of DEVICES) {
+      const users = held.filter(lock => lock.name === `simplysync:${name}`);
+      if (users.length > (getActiveDb(name) ? 1 : 0)) {
+        throw new Error("Close the other demo tabs before changing the recovery key.");
+      }
+    }
+    await action();
+  });
+}
 
 async function reloadApp(): Promise<void> {
   await persistNow();
@@ -70,11 +89,13 @@ async function restoreOwner(
   setError: Notify,
 ) {
   try {
-    await persistNow();
-    await ownerStore.setRecoveryKey(credential);
-    await closeSqlJsDatabases();
-    await snapshots.clear();
-    location.reload();
+    await changeOwner(async () => {
+      await persistNow();
+      await ownerStore.setRecoveryKey(credential);
+      await closeSqlJsDatabases();
+      await snapshots.clear();
+      location.reload();
+    });
   } catch (caught) {
     setError(caught instanceof Error ? caught.message : String(caught));
   }
@@ -333,7 +354,6 @@ function DeviceBody({
       return;
     }
     setSyncMessage(`Syncing ${label}…`);
-    engine.setTransports(httpTransport(relayUrl));
     try {
       await engine.sync();
       const state = engine.getSyncState();
@@ -350,8 +370,6 @@ function DeviceBody({
       setSyncMessage(
         `${label} could not sync: ${caught instanceof Error ? caught.message : String(caught)}`,
       );
-    } finally {
-      engine.setTransports([]);
     }
   }
 
@@ -416,6 +434,10 @@ function TopBar({
   const [message, setMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
+  useEffect(() => {
+    setRelayDraft(relayUrl === demoRelayUrl ? "" : relayUrl);
+  }, [relayUrl]);
+
   function applyRelay() {
     const trimmed = relayDraft.trim();
     if (trimmed) {
@@ -433,7 +455,7 @@ function TopBar({
     setMessage(
       trimmed
         ? "Relay ready. This demo syncs only when you use a device's Sync button."
-        : hasDemoRelay ? "Using the disposable relay in this tab." : "Local-only mode.",
+        : hasDemoRelay ? "Using the disposable demo relay." : "Local-only mode.",
     );
     setError(null);
   }
@@ -469,10 +491,12 @@ function TopBar({
   async function reset() {
     if (!confirm("Reset to a brand-new owner? This wipes both local devices.")) return;
     try {
-      await closeSqlJsDatabases();
-      await snapshots.clear();
-      await ownerStore.rotateRecoveryKey();
-      location.reload();
+      await changeOwner(async () => {
+        await closeSqlJsDatabases();
+        await snapshots.clear();
+        await ownerStore.rotateRecoveryKey();
+        location.reload();
+      });
     } catch (error) {
       setError(error instanceof Error ? error.message : String(error));
     }
@@ -510,7 +534,7 @@ function TopBar({
         </label>
         <p className="pg-hint">
           {hasDemoRelay && relayUrl === demoRelayUrl
-            ? "The demo relay keeps encrypted changes in this tab until you close or reload it. "
+            ? "The demo relay keeps encrypted changes in memory. Open another tab to edit the same devices. "
             : ""}
           For sync across real devices, <a href="https://cloud.simplysync.org/">use SimplySync Cloud</a>
           {" or "}<a href="https://simplysync.org/self-hosting">host your own relay</a>.
@@ -647,7 +671,7 @@ function CredentialRecovery({
     setBusy(true);
     setError(null);
     try {
-      await action();
+      await changeOwner(action);
       await reloadApp();
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : String(caught));
@@ -793,6 +817,23 @@ function App({
   const [relayUrl, setRelayUrl] = useState(initialRelayUrl);
   const persistenceStates = useSyncExternalStore(persistence.subscribe, persistence.getSnapshot);
 
+  // Sync is explicit, but the request can come from any tab. The writer
+  // must have the same relay selected as the tab with the Sync button.
+  function selectRelay(url: string) {
+    for (const engine of engines) engine.setTransports(httpTransport(url));
+    setRelayUrl(url);
+  }
+  useEffect(() => {
+    const changed = (event: StorageEvent) => {
+      if (event.key === RELAY_KEY) selectRelay(selectedRelay());
+      if (event.key === RECOVERY_CONFIRMED_KEY && event.newValue === owner.id) {
+        setRecoveryConfirmed(true);
+      }
+    };
+    window.addEventListener("storage", changed);
+    return () => window.removeEventListener("storage", changed);
+  }, [engines, owner.id]);
+
   if (!recoveryConfirmed) {
     return (
       <RecoverySetup
@@ -817,7 +858,7 @@ function App({
         engines={engines}
         owner={owner}
         relayUrl={relayUrl}
-        onRelayChange={setRelayUrl}
+        onRelayChange={selectRelay}
         ownerStore={ownerStore}
         snapshots={snapshots}
       />
@@ -849,37 +890,31 @@ function App({
   );
 }
 
-// The browser driver holds an exclusive Web Lock per database
-// ("simplysync:<name>"), so a second tab of the demo can't open Alice or Bob.
-// Say so, then reload by itself once the other tab lets go.
-async function waitForOtherTab(root: HTMLElement): Promise<boolean> {
+// Only an older build or a browser without BroadcastChannel needs this.
+async function waitForExclusiveTab(root: HTMLElement): Promise<boolean> {
   const locks = navigator.locks;
   if (!locks?.query) return false;
   const names = DEVICES.map((device) => `simplysync:${device.name}`);
   const { held = [] } = await locks.query();
-  if (!held.some((lock) => lock.name && names.includes(lock.name))) return false;
+  if (!held.some(lock => lock.mode === "exclusive" && lock.name && names.includes(lock.name))) return false;
 
   createRoot(root).render(
     <StrictMode>
       <main className="pg-onboarding">
         <p className="pg-onboarding-kicker">Already open</p>
-        <h1>The demo is open in another tab</h1>
+        <h1>Waiting for the other demo tab</h1>
         <p className="pg-onboarding-copy">
-          Alice's and Bob's databases can only be open in one tab at a time.
-          Close the other tab and this one picks up where it left off.
+          Close the tab that has exclusive access to these todos. This tab will reload automatically.
         </p>
       </main>
     </StrictMode>,
   );
-  await Promise.all(names.map((name) => locks.request(name, async () => undefined)));
+  await Promise.all(names.map((name) => locks.request(name, { mode: "shared" }, async () => undefined)));
   location.reload();
   return true;
 }
 
 async function bootstrap(): Promise<void> {
-  const app = document.getElementById("app");
-  if (app && (await waitForOtherTab(app))) return;
-
   const secureStorage = createEncryptedSecureStorage({
     databaseName: DB_NAME,
   });
@@ -893,7 +928,7 @@ async function bootstrap(): Promise<void> {
   } catch {
     owner = null;
   }
-  const relayUrl = loadRelayUrl() || (hasDemoRelay ? demoRelayUrl : "");
+  const relayUrl = selectedRelay();
   const relayFetch = hasDemoRelay ? createDemoFetch(fetch) : fetch;
   const snapshots = createIndexedDbSnapshotStore({
     databaseName: DB_NAME,
@@ -911,7 +946,7 @@ async function bootstrap(): Promise<void> {
       {
         name,
         externalAppOwner: supplied,
-        transports: [],
+        transports: httpTransport(relayUrl),
         autoSync: false,
       },
     );
@@ -964,4 +999,28 @@ async function bootstrap(): Promise<void> {
   );
 }
 
-void bootstrap();
+async function start() {
+  const root = document.getElementById("app");
+  if (!root) return;
+  try {
+    if (!navigator.locks) throw new Error("Open the demo in a browser with Web Locks support.");
+    if (await waitForExclusiveTab(root)) return;
+    await navigator.locks.request(demoLock, bootstrap);
+  } catch (error) {
+    createRoot(root).render(
+      <main className="pg-onboarding">
+        <h1>Couldn’t open the demo</h1>
+        <p role="alert">{error instanceof Error ? error.message : "Try reloading the page."}</p>
+        <button onClick={() => location.reload()}>Reload</button>
+      </main>,
+    );
+  }
+}
+
+window.addEventListener("pagehide", event => {
+  if (event.persisted) void closeSqlJsDatabases().catch(console.error);
+});
+window.addEventListener("pageshow", event => {
+  if (event.persisted) location.reload();
+});
+void start();

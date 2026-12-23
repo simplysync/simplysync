@@ -180,7 +180,41 @@ export const createSync =
 
     // engine.ready: kick off init exactly once; every awaiting method uses this
     // single promise (loadQuery, the appOwner getter).
-    const ready = lifecycle.init();
+    const ready = lifecycle.init().then(async () => {
+      const driver = state.driver;
+      const replica = driver?.replica;
+      if (!replica || !state.identity) return;
+      state.syncListeners.add(() => replica.publishState(state.syncState));
+      await replica.start(state.identity.ownerId, {
+        apply(payloads, local) {
+          const changed = new Set<string>();
+          driver.transaction(() => {
+            for (const json of payloads) {
+              const payload = JSON.parse(json);
+              const outcome = admission.admit(payload.hlc, payload, json);
+              if (outcome.kind === "rejected") throw new Error("Invalid local event.");
+              if (outcome.kind === "applied") changed.add(outcome.table);
+              if (!local) store.insertPendingOutboxEvent(payload.hlc, json);
+            }
+          });
+          if (changed.size) queryCache.refreshQueries(changed);
+          if (!local) void relay.sync().catch(() => undefined);
+        },
+        refresh() {
+          // Keep the clock monotonic even if a newer local write is still in flight.
+          const { time, counter } = store.clockHighWaterMark();
+          if (time > state.hlcTime || (time === state.hlcTime && counter > state.hlcCounter)) {
+            state.hlcTime = time;
+            state.hlcCounter = counter;
+          }
+          queryCache.refreshQueries(Object.keys(schema));
+        },
+        sync: relay.syncNow,
+        resume: () => void relay.sync().catch(() => undefined),
+        setSyncState: state.setSyncState,
+        getSyncState: () => state.syncState,
+      });
+    });
     // What every other awaiting method waits on: boot finished, or refused a
     // credential (docs/local-first/sync.md, "Identity at boot"). A refused
     // engine still reads local rows and runs the recovery calls; each method
@@ -199,6 +233,8 @@ export const createSync =
     // their owner, whose peers can still resurrect them.
     const peersMayResurrect = () =>
       state.refusal !== null ||
+      // Only the snapshot writer can make a local hard delete durable.
+      state.driver?.replica?.isWriter() === false ||
       state.transports.length > 0 ||
       store.hasRelayHistory();
 
@@ -209,6 +245,12 @@ export const createSync =
         void relay.sync().catch(() => undefined);
       }
       return { purged };
+    };
+
+    const replaceOwner = async <T>(action: () => Promise<T>) => {
+      await booted();
+      const replica = state.driver?.replica;
+      return replica ? replica.replaceOwner(action, () => state.identity?.ownerId) : action();
     };
 
     const instance: SyncEngine<S> = {
@@ -291,21 +333,18 @@ export const createSync =
         state.appOwnerPromise ??= booted().then(() => state.appOwnerValue);
         return state.appOwnerPromise;
       },
-      async restoreAppOwner(recoveryKey, options) {
-        await booted();
-        return lifecycle.restoreAppOwner(
+      restoreAppOwner(recoveryKey, options) {
+        return replaceOwner(() => lifecycle.restoreAppOwner(
           recoveryKey,
           options,
           instance.reloadApp,
-        );
+        ));
       },
-      async resetAppOwner(options?: { force?: boolean }) {
-        await booted();
-        return lifecycle.resetAppOwner(options, instance.reloadApp);
+      resetAppOwner(options?: { force?: boolean }) {
+        return replaceOwner(() => lifecycle.resetAppOwner(options, instance.reloadApp));
       },
-      async rekeyAppOwner(options) {
-        await booted();
-        return lifecycle.rekeyAppOwner(options);
+      rekeyAppOwner(options) {
+        return replaceOwner(() => lifecycle.rekeyAppOwner(options));
       },
       async closePreviousAppOwner(options) {
         await booted();
@@ -315,9 +354,8 @@ export const createSync =
         await booted();
         return lifecycle.exportDatabase(options);
       },
-      async importDatabase(envelope, options) {
-        await booted();
-        return lifecycle.importDatabase(envelope, options, instance.reloadApp);
+      importDatabase(envelope, options) {
+        return replaceOwner(() => lifecycle.importDatabase(envelope, options, instance.reloadApp));
       },
       subscribeError(listener) {
         state.errorListeners.add(listener);
@@ -361,7 +399,10 @@ export const createSync =
       setTransports(next) {
         relay.setTransports(next);
       },
-      sync: relay.syncNow,
+      sync() {
+        const replica = state.driver?.replica;
+        return replica && !replica.isWriter() ? replica.sync() : relay.syncNow();
+      },
       close: lifecycle.close,
       reloadApp() {
         if (deps.reloadApp) {

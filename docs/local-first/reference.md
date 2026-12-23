@@ -12,6 +12,17 @@ Build the engine, wait for it to open, and shut it down.
 | `engine.ready` | `Promise<void>` | Resolves when the DB is open and owner loaded. Rejects with a `SyncInitError` (`kind`) when boot refuses the credential; the engine then stays open for recovery ([Identity at boot](./sync.md#identity-at-boot)). Swift resolves `ready` and publishes `refusal` instead; Kotlin's `ready()` throws `SyncInitException` until a recovery call succeeds. |
 | `engine.close` | `() => void` | Stop the poller, listeners, and further syncs. Idempotent; local writes still work. |
 
+## Browser tabs
+
+`createSqlJsDriverFactory` from `@simplysync/browser` uses
+`writerLock: "shared"` by default with `createSync`. One tab saves the SQLite
+snapshot and handles relay sync. Other tabs forward edits and receive updated
+rows. `await persistNow(name)` waits for the writer to save pending edits.
+
+Use `writerLock: "required"` for one tab. Browsers without BroadcastChannel
+also use this mode. Both modes require Web Locks. Reserve `"disabled"` for
+isolated tests. Close other tabs before replacing an owner or importing a backup.
+
 ## State
 
 Writes land in the local database and sync on their own; queries read it.
