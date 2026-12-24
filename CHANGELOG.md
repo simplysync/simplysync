@@ -28,6 +28,13 @@ operators) observe without any code change on their side.
   continue to update beyond 512 active queries.
 - Turbo tracks relay sources, docs and shared styles across workspaces and
   forwards `SIMPLYSYNC_TODO_E2E` to the opt-in native tests.
+- **Behaviour change:** Swift, iCloud: when the owner's zone was deleted (a
+  "Delete iCloud copy" button, or iCloud Settings), a device that had synced
+  through it uploads every current row again. Before, only new edits went up
+  while the engine reported "synced". Stop syncing through iCloud before
+  calling `deleteEverything()`; see `docs/local-first/icloud.md`.
+- Swift engine: a relay or iCloud copy found to be wiped is uploaded again in
+  the same `sync()` call, not at the next poll.
 
 ## 0.1.0 — 2026-12-06
 
