@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "updatedAt": "2026-12-23T03:50:57.680Z",
+  "updatedAt": "2026-12-26T19:56:56.343Z",
   "description": "Fingerprints the SimplySync source-of-truth sync/protocol code and the app-owned iOS/Android ports. If any fingerprint changes, review and port the change deliberately before refreshing this manifest.",
   "trees": [
     {
@@ -33,7 +33,7 @@
         ".swift"
       ],
       "note": "The Swift protocol kit changed; review SimplyFinance SimplySyncKit.",
-      "sha256": "e24330e9a7dba9a89c0faddddbf15a285575df52ea61a7e8c4112c28dff566e8",
+      "sha256": "4819dddc25e8b08fcc5b3625081dcf2892369181c0ec999d8d2c8ea39bb736c8",
       "fileCount": 13
     },
     {
@@ -44,7 +44,7 @@
         ".swift"
       ],
       "note": "The Swift engine port changed; review SimplyFinanceCore sync/database/backup code.",
-      "sha256": "1727b5984b81532f4a938a65297b2273d2263f916216c884a46d6c53b246eeba",
+      "sha256": "9a41854f912edf73ec2e91f50d5595604b7acf277babb3b1c4cde1f3566e78a2",
       "fileCount": 12
     },
     {
@@ -87,7 +87,7 @@
         "WalletBoundaryLifecycle.swift"
       ],
       "note": "The iOS app sync integration changed; review Android parity and upstream engine assumptions.",
-      "sha256": "5a9c573106ec8519e76ca296fe1476088fdcdc9ee7ec226e181177a6038564c6",
+      "sha256": "1d84423c2567903a3e0a3ea95ba04464855a55c83672920538507ac715d78258",
       "fileCount": 11
     },
     {
@@ -121,7 +121,7 @@
         "StoreCloseLifecycle.kt"
       ],
       "note": "The Android app sync integration changed; review iOS parity and upstream engine assumptions.",
-      "sha256": "033c72d92b31c208930b39ddcb79fe0c97b75a8b43c490a93b6b03b6939d70fa",
+      "sha256": "2b8b2ec81824b472fecd988d976c789ab10238f510b8620f0daff7d833cb2ed9",
       "fileCount": 13
     }
   ]
