@@ -134,7 +134,10 @@ jobs:
 
   swift-package:
     name: Swift package + app cold start
-    runs-on: macos-15
+    # GitHub often has no Apple silicon runner free: 7 of the 22 runs before
+    # 29 December 2026 went red because a Mac job never started. The Intel pool
+    # is separate and has the same macOS and Xcode.
+    runs-on: macos-15-intel
     timeout-minutes: 15
     steps:
       # The clone checks below clone from this checkout over file://. From a
@@ -182,16 +185,9 @@ jobs:
 
   todo-e2e-cross:
     name: TodoList e2e (Swift cross-platform)
-    # macOS minutes bill ~10× Linux; run on main, nightly, and manually.
+    # The slowest job: run it on main, nightly, and manually.
     if: github.event_name != 'pull_request'
-    runs-on: macos-15
-    # GitHub's macOS arm64 pool sometimes never assigns a runner ("not acquired
-    # by Runner of type hosted even after multiple attempts", about 1 run in 10
-    # in November 2026). That says nothing about the code, so it must not turn
-    # main red. The job still shows as failed on its own; the run stays green.
-    # Per-PR coverage is unchanged: swift-package gates the Swift port and
-    # todo-e2e-linux gates cross-platform sync.
-    continue-on-error: true
+    runs-on: macos-15-intel # see swift-package
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
