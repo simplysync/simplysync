@@ -134,10 +134,8 @@ jobs:
 
   swift-package:
     name: Swift package + app cold start
-    # GitHub often has no Apple silicon runner free: 7 of the 22 runs before
-    # 29 December 2026 went red because a Mac job never started. The Intel pool
-    # is separate and has the same macOS and Xcode.
-    runs-on: macos-15-intel
+    # GitHub sometimes has no Mac free. retry-unassigned.yml starts those jobs again.
+    runs-on: macos-15
     timeout-minutes: 15
     steps:
       # The clone checks below clone from this checkout over file://. From a
@@ -187,7 +185,7 @@ jobs:
     name: TodoList e2e (Swift cross-platform)
     # The slowest job: run it on main, nightly, and manually.
     if: github.event_name != 'pull_request'
-    runs-on: macos-15-intel # see swift-package
+    runs-on: macos-15
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
