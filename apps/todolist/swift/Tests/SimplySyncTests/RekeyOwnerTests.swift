@@ -579,8 +579,10 @@ final class OwnerRelay {
     private var hold: DispatchSemaphore?
     private var held = 0
 
-    init(_ host: String) {
-        self.host = host
+    /// Every relay gets a host of its own. An engine from an earlier test can
+    /// still have a request on its way, and it must not arrive here.
+    init(_ name: String) {
+        host = "\(UUID().uuidString.lowercased()).\(name)"
         Self.registryLock.withLock { Self.registry[host] = self }
     }
 
