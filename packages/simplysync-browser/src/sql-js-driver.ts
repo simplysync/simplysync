@@ -1,3 +1,4 @@
+import { joinTabs } from "./shared-tabs.js";
 import initSqlJs, {
   type BindParams,
   type Database,
@@ -10,7 +11,7 @@ import {
   type BrowserWriterLockResult,
 } from "./writer-lock.js";
 
-export type WriterLockMode = "required" | "disabled";
+export type WriterLockMode = "required" | "shared" | "disabled";
 
 export type BrowserPersistenceState =
   | { readonly status: "saving" | "saved"; readonly name: string }
@@ -33,8 +34,10 @@ export interface SqlJsDriverOptions {
   /** Reports in-memory changes, completed saves, and failures from any flush path. */
   readonly onPersistenceStateChange?: (state: BrowserPersistenceState) => void;
   /**
-   * Whole-database snapshots require one writer. Browser consumers should keep
-   * the default ("required"); tests and non-browser tooling may opt out.
+   * Engines share one writer across tabs by default. Use "required" for
+   * an exclusive connection. Raw drivers have no event consumer and always
+   * take an exclusive lock, as do older engines without replica support.
+   * Only tests and non-browser tooling should disable locking.
    */
   readonly writerLock?: WriterLockMode;
   /** Test seam for the Web Locks API. */
@@ -44,7 +47,8 @@ export interface SqlJsDriverOptions {
 }
 
 interface OpenDb {
-  readonly db: Database;
+  db: Database;
+  tabs?: Awaited<ReturnType<typeof joinTabs>>;
   readonly store: SnapshotStore;
   readonly onPersistError?: SqlJsDriverOptions["onPersistError"];
   readonly onPersistenceStateChange?: SqlJsDriverOptions["onPersistenceStateChange"];
@@ -119,6 +123,7 @@ function clearTimer(open: OpenDb): void {
 
 async function flush(name: string, open: OpenDb): Promise<void> {
   if (open.inTransaction) throw new Error(`Cannot save ${name} during a transaction.`);
+  if (open.tabs && !open.tabs.replica.isWriter()) return open.tabs.drain();
   const target = open.revision;
   while (open.savedRevision < target) {
     if (!open.pending) {
@@ -131,6 +136,7 @@ async function flush(name: string, open: OpenDb): Promise<void> {
         try {
           await open.store.save(name, open.db.export());
           open.savedRevision = revision;
+          open.tabs?.saved();
           if (open.revision === revision) notify(open, { status: "saved", name });
         } catch (error) {
           notify(open, { status: "failed", name, error });
@@ -200,14 +206,14 @@ function schedulePersist(name: string, open: OpenDb, debounceMs: number, maxWait
  */
 export function createSqlJsDriverFactory(
   options: SqlJsDriverOptions,
-): (name: string) => Promise<SqliteDriver> {
+): (name: string, capabilities?: { readonly localReplica: true }) => Promise<SqliteDriver> {
   const debounceMs = options.debounceMs ?? 250;
   const maxWaitMs = options.maxWaitMs ?? 2000;
-  const writerLock = options.writerLock ?? "required";
+  const writerLock = options.writerLock ?? "shared";
   const acquireWriterLock =
     options.acquireWriterLock ?? acquireBrowserWriterLock;
 
-  return async (name: string): Promise<SqliteDriver> => {
+  return async (name, capabilities): Promise<SqliteDriver> => {
     if (registry.has(name) || opening.has(name)) {
       throw new Error(`SimplySync database ${name} is already open in this page.`);
     }
@@ -215,8 +221,33 @@ export function createSqlJsDriverFactory(
 
     let releaseWriterLock: (() => Promise<void>) | undefined;
     let open: OpenDb;
+    let tabs: OpenDb["tabs"];
     try {
-      if (writerLock !== "disabled") {
+      if (writerLock === "shared" && capabilities?.localReplica && typeof navigator !== "undefined" &&
+          navigator.locks && typeof BroadcastChannel === "function") {
+        tabs = await joinTabs(name, {
+          async load() {
+            const bytes = await options.store.load(name);
+            if (!bytes) throw new Error("Missing shared SQLite snapshot.");
+            const SQL = await sqlStaticPromise!;
+            return () => {
+              const next = new SQL.Database(bytes);
+              open.db.close();
+              open.db = next;
+            };
+          },
+          flush(force) {
+            if (force) open.revision++;
+            return flush(name, open);
+          },
+          progress(status) { notify(open, { status, name }); },
+          failed(error) {
+            if (open) notify(open, { status: "failed", name, error });
+            else options.onPersistError?.(error);
+          },
+        });
+        releaseWriterLock = tabs.close;
+      } else if (writerLock !== "disabled") {
         const lock = await acquireWriterLock(name);
         if (!lock.acquired) {
           const detail =
@@ -236,6 +267,7 @@ export function createSqlJsDriverFactory(
       open = {
         db: prior ? new SQL.Database(prior) : new SQL.Database(),
         store: options.store,
+        tabs,
         onPersistError: options.onPersistError,
         onPersistenceStateChange: options.onPersistenceStateChange,
         releaseWriterLock,
@@ -256,16 +288,18 @@ export function createSqlJsDriverFactory(
       opening.delete(name);
     }
 
-    const db = open.db;
     const allowWrite = () => {
       if (open.closing) throw new Error(`SimplySync database ${name} is closing or closed.`);
     };
-    const dirty = () => schedulePersist(name, open, debounceMs, maxWaitMs);
+    const dirty = () => {
+      if (!tabs || tabs.replica.isWriter()) schedulePersist(name, open, debounceMs, maxWaitMs);
+    };
 
     return {
+      replica: tabs?.replica,
       exec(sql, params) {
         allowWrite();
-        db.run(sql, (params ?? []) as BindParams);
+        open.db.run(sql, (params ?? []) as BindParams);
         if (open.inTransaction) open.transactionDirty = true;
         else dirty();
       },
@@ -273,7 +307,7 @@ export function createSqlJsDriverFactory(
         sql: string,
         params?: readonly unknown[],
       ): R[] {
-        const statement = db.prepare(sql);
+        const statement = open.db.prepare(sql);
         try {
           if (params && params.length > 0) statement.bind(params as BindParams);
           const rows: Record<string, unknown>[] = [];
@@ -285,16 +319,16 @@ export function createSqlJsDriverFactory(
       },
       transaction<T>(fn: () => T): T {
         allowWrite();
-        db.run("BEGIN");
+        open.db.run("BEGIN");
         open.inTransaction = true;
         open.transactionDirty = false;
         let result: T;
         try {
           result = fn();
-          db.run("COMMIT");
+          open.db.run("COMMIT");
         } catch (error) {
           open.transactionDirty = false;
-          db.run("ROLLBACK");
+          open.db.run("ROLLBACK");
           throw error;
         } finally {
           open.inTransaction = false;

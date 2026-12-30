@@ -10,7 +10,7 @@ if (!executable) throw new Error("Set CHROMIUM_BIN to your Chromium or Chrome ex
 
 const build = await Bun.build({ entrypoints: [join(import.meta.dir, "page.ts")], target: "browser" });
 if (!build.success) throw new AggregateError(build.logs, "Could not bundle acceptance page");
-const page = build.outputs[0];
+const page = await build.outputs[0].text();
 const wasm = Bun.file(Bun.resolveSync("sql.js/dist/sql-wasm.wasm", import.meta.dir));
 const profile = await mkdtemp(join(tmpdir(), "simplysync-chromium-"));
 const server = Bun.serve({
@@ -19,7 +19,7 @@ const server = Bun.serve({
   fetch(request) {
     switch (new URL(request.url).pathname) {
       case "/":
-        return new Response('<script type="module" src="/page.js"></script>', {
+        return new Response('<body><script type="module" src="/page.js"></script>', {
           headers: { "Content-Type": "text/html" },
         });
       case "/page.js":
@@ -135,6 +135,8 @@ async function runBrowser<T>(action: (session: Session) => Promise<T>): Promise<
 }
 
 try {
+  await runBrowser(session => evaluate(session, "acceptance.verifyTabs()"));
+  console.log("Shared tabs converged and persisted through writer handoff.");
   const initial = await runBrowser(async (session) => {
     const result = await evaluate<{ saveMs: number; chunks: number }>(session, "acceptance.seedAndInterrupt()");
     await waitFor(async () => {

@@ -292,6 +292,7 @@ export function createMutations(
     // row doesn't sit unencrypted at rest indefinitely; `relay.sync()` itself
     // no-ops the network push/pull when there's nothing to push to, but still
     // runs the seal step (see relay.ts `sealPendingOutbox`).
+    driver.replica?.committed([payloadJson], local);
     if (!local) void relay.sync().catch(() => undefined);
     queryCache.refreshQueries([table]);
     options?.onComplete?.();
@@ -374,6 +375,7 @@ export function createMutations(
     }
 
     // One sync for the whole batch, same fire-and-forget seal+push as `mutate`.
+    if (prepared.length > 0) driver.replica?.committed(payloads, local);
     if (!local && prepared.length > 0) void relay.sync().catch(() => undefined);
     queryCache.refreshQueries([...new Set(prepared.map((r) => r.table))]);
     options?.onComplete?.();

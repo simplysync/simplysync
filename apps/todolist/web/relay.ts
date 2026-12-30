@@ -3,7 +3,7 @@
 
 import type { Transport } from "@simplysync/engine";
 
-const RELAY_KEY = "simplysync-todolist:relayUrl";
+export const RELAY_KEY = "simplysync-todolist:relayUrl";
 
 export function loadRelayUrl(): string {
   return localStorage.getItem(RELAY_KEY)?.trim() || "";
